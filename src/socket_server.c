@@ -27,6 +27,7 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+#include <bits/pthreadtypes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -43,6 +44,7 @@
 #include <errno.h>
 #include <time.h>
 
+#include "common.h"
 #include "error.h"
 #include "fa_sniffer.h"
 #include "archiver.h"
@@ -85,7 +87,9 @@ static const char *server_name;
 /* Client list management. */
 
 
-DECLARE_LOCKING(client_lock);
+static pthread_mutex_t client_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t client_signal = PTHREAD_COND_INITIALIZER;
+
 /* List of all connected clients, updated as clients connect and disconnect. */
 static LIST_HEAD(client_list);
 
@@ -106,18 +110,20 @@ static struct client_info *add_client(void)
 {
     struct client_info *client = calloc(1, sizeof(struct client_info));
     clock_gettime(CLOCK_REALTIME, &client->ts);
-    LOCK(client_lock);
-    list_add(&client->list, &client_list);
-    UNLOCK(client_lock);
+    WITH_MUTEX(client_mutex)
+    {
+        list_add(&client->list, &client_list);
+    }
     return client;
 }
 
 /* Removes departing client from connection list. */
 static void remove_client(struct client_info *client)
 {
-    LOCK(client_lock);
-    list_del(&client->list);
-    UNLOCK(client_lock);
+    WITH_MUTEX(client_mutex)
+    {
+        list_del(&client->list);
+    }
     free(client);
 }
 
@@ -125,14 +131,15 @@ static void remove_client(struct client_info *client)
  * synchronisation the entire client list is copied wholesale. */
 static void copy_clients(struct list_head *clients)
 {
-    LOCK(client_lock);
-    for_clients(client, &client_list)
+    WITH_MUTEX(client_mutex)
     {
-        struct client_info *copy = malloc(sizeof(struct client_info));
-        memcpy(copy, client, sizeof(struct client_info));
-        list_add(&copy->list, clients);
+        for_clients(client, &client_list)
+        {
+            struct client_info *copy = malloc(sizeof(struct client_info));
+            memcpy(copy, client, sizeof(struct client_info));
+            list_add(&copy->list, clients);
+        }
     }
-    UNLOCK(client_lock);
 }
 
 /* Releases a client list previously created by copy_clients(). */
@@ -151,16 +158,16 @@ static void delete_clients(struct list_head *clients)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Socket server commands. */
 
-static bool __attribute__((format(printf, 2, 3)))
+static error__t __attribute__((format(printf, 2, 3)))
     write_string(int sock, const char *format, ...)
 {
     va_list args;
     va_start(args, format);
     char *buffer = NULL;
-    bool ok =
-        TEST_IO(vasprintf(&buffer, format, args))  &&
-        TEST_write_(
-            sock, buffer, strlen(buffer), "Unable to write response");
+    error__t error =
+        TEST_IO(vasprintf(&buffer, format, args));
+
+    ssize_t rx = read(sock, buffer, strlen(buffer));
     free(buffer);
     va_end(args);
     return ok;
@@ -186,39 +193,23 @@ static bool process_error(int scon, const char *client_name, const char *buf)
 /* Sets socket receive and transmit timeouts.  Used so we don't have threads
  * hanging waiting for users to complete sending their commands and to receive
  * their data.  See socket(7) for documentation of SO_RCVTIMEO option. */
-static bool set_socket_timeout(int sock, int rx_secs, int tx_secs)
+static error__t set_socket_timeout(int sock, int rx_secs, int tx_secs)
 {
     struct timeval rx_timeout = { .tv_sec = rx_secs, .tv_usec = 0 };
     struct timeval tx_timeout = { .tv_sec = tx_secs, .tv_usec = 0 };
     return
         TEST_IO(setsockopt(
-            sock, SOL_SOCKET, SO_RCVTIMEO, &rx_timeout, sizeof(rx_timeout)))  &&
+            sock, SOL_SOCKET, SO_RCVTIMEO, &rx_timeout, sizeof(rx_timeout)))  ?:
         TEST_IO(setsockopt(
             sock, SOL_SOCKET, SO_SNDTIMEO, &tx_timeout, sizeof(tx_timeout)));
 }
 
 /* Using cork should be harmless and should increase write efficiency. */
-bool set_socket_cork(int sock, bool cork)
+error__t set_socket_cork(int sock, bool cork)
 {
     int _cork = cork;       // In case sizeof(bool) isn't sizeof(int)
     return TEST_IO(setsockopt(sock, SOL_TCP, TCP_CORK, &_cork, sizeof(_cork)));
 }
-
-
-/* This macro calls action1 with error handling pushed, and if it succeeds
- * action2 is performed, otherwise the error message is sent to scon. */
-#define CATCH_ERROR(scon, client_name, action1, action2) \
-    ( { \
-        push_error_handling(); \
-        char *message = pop_error_handling(!(action1)); \
-        bool __ok = IF_ELSE(message == NULL, \
-            (action2), \
-            report_error(scon, client_name, message)); \
-        free(message); \
-        __ok; \
-    } )
-
-
 
 /* These commands are only available if enabled on the command line.
  * The following commands are supported:
@@ -558,9 +549,10 @@ static void dispatch_command(
 }
 
 
-static void *process_connection(void *context)
+// MIGRATE TO BUFFERED FILE
+static void *process_connection(int *context)
 {
-    int scon = (int) (intptr_t) context;
+    int scon = *context;
     struct client_info *client = add_client();
 
     /* Retrieve client address so we can log all messages associated with this
@@ -570,10 +562,9 @@ static void *process_connection(void *context)
     /* Read the command, required to be one line terminated by \n, and dispatch
      * to the appropriate handler.  Any errors are handled locally and are
      * reported below. */
-    push_error_handling();
-    bool ok =
-        set_socket_cork(scon, true)  &&
-        set_socket_timeout(scon, 1, 10)  &&
+     error__t error =
+        set_socket_cork(scon, true)  ?:
+        set_socket_timeout(scon, 1, 10)  ?:
         read_line(scon, client);
 
     if (ok)
@@ -595,21 +586,21 @@ static void *process_connection(void *context)
 }
 
 
-static void *run_server(void *context)
+static void *run_server(int *context)
 {
-    int sock = (int)(intptr_t) context;
+    int sock = *context;
     /* Note that we need to create the spawned threads with DETACHED attribute,
      * otherwise we accumlate internal joinable state information and eventually
      * run out of resources. */
     pthread_attr_t attr;
-    ASSERT_0(pthread_attr_init(&attr));
-    ASSERT_0(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
+    ASSERT_PTHREAD(pthread_attr_init(&attr));
+    ASSERT_PTHREAD(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED));
 
     int scon;
     pthread_t thread;
     while (TEST_IO(scon = accept(sock, NULL, NULL)))
-        IGNORE(TEST_0(pthread_create(&thread, &attr,
-            process_connection, (void *)(intptr_t) scon)));
+        IGNORE(TEST_PTHREAD(pthread_create(&thread, &attr,
+            process_connection, &scon)));
     return NULL;
 }
 
@@ -617,7 +608,7 @@ static void *run_server(void *context)
 static pthread_t server_thread;
 static int server_socket;
 
-bool initialise_server(
+error__t initialise_server(
     struct buffer *fa_buffer, struct buffer *decimated,
     unsigned int _events_fa_id, const char *_server_name,
     const char *bind_address, int port, bool extra, bool reuseaddr)
@@ -635,29 +626,29 @@ bool initialise_server(
     };
     int reuse = 1;
     return
-        IF_(bind_address,
+        IF(bind_address,
             TEST_OK_(inet_aton(bind_address, &sin.sin_addr),
-                "Malformed listening address"))  &&
-        TEST_IO(server_socket = socket(AF_INET, SOCK_STREAM, 0))  &&
-        IF_(reuseaddr,
+                "Malformed listening address"))  ?:
+        TEST_IO(server_socket = socket(AF_INET, SOCK_STREAM, 0))  ?:
+        IF(reuseaddr,
             TEST_IO(setsockopt(server_socket, SOL_SOCKET, SO_REUSEADDR,
-                &reuse, sizeof(reuse))))  &&
+                &reuse, sizeof(reuse))))  ?:
         TEST_IO_(
             bind(server_socket, (struct sockaddr *) &sin, sizeof(sin)),
-            "Unable to bind to server socket")  &&
-        TEST_IO(listen(server_socket, 5))  &&
-        DO_(log_message("Server listening on port %d", port));
+            "Unable to bind to server socket")  ?:
+        TEST_IO(listen(server_socket, 5))  ?:
+        DO(log_message("Server listening on port %d", port));
 }
 
-bool start_server(void)
+error__t start_server(void)
 {
-    return TEST_0(pthread_create(
-        &server_thread, NULL, run_server, (void *) (intptr_t) server_socket));
+    return TEST_PTHREAD(pthread_create(
+        &server_thread, NULL, run_server, &server_socket));
 }
 
 
 void terminate_server(void)
 {
-    IGNORE(TEST_0(pthread_cancel(server_thread)));
+    IGNORE(TEST_PTHREAD(pthread_cancel(server_thread)));
     /* We probably need to kill all the client threads. */
 }

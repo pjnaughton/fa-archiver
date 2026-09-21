@@ -52,7 +52,7 @@ CFLAGS += $(shell getconf LFS_CFLAGS)
 CFLAGS += $(CFLAGS_$(CC_NAME))
 CFLAGS += $(CFLAGS_$(CC_NAME)-$(CC_VERSION))
 
-C-UTILS = /scratch/ygn40972/work/yl/c-utils
+C-UTILS = /workspace/yl/base-c-utils
 
 CPPFLAGS += -I$(DEVICE_DIR)
 CPPFLAGS += -I$(C-UTILS)/include

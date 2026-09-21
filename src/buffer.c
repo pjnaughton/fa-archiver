@@ -29,6 +29,7 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+#include <bits/time.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@
 #include <pthread.h>
 #include <time.h>
 
+#include "common.h"
 #include "error.h"
 #include "locking.h"
 
@@ -67,7 +69,8 @@ struct buffer
     struct frame_info *frame_info;
 
     /* Lock and pthread signal structure. */
-    struct locking lock;
+    pthread_mutex_t mutex;
+    pthread_cond_t signal;
 
     /* Write pointer. */
     size_t index_in;
@@ -121,15 +124,16 @@ struct reader_state *open_reader(struct buffer *buffer, bool reserved_reader)
     reader->running = true;
     reader->gap_reported = false;
 
-    LOCK(buffer->lock);
-    reader->index_out = buffer->index_in;
-    reader->cycle_count = buffer->cycle_count;
-    if (reserved_reader)
+    WITH_MUTEX(buffer->mutex)
     {
-        ASSERT_OK(buffer->reserved_reader == NULL);
-        buffer->reserved_reader = reader;
+        reader->index_out = buffer->index_in;
+        reader->cycle_count = buffer->cycle_count;
+        if (reserved_reader)
+        {
+            ASSERT_OK(buffer->reserved_reader == NULL);
+            buffer->reserved_reader = reader;
+        }
     }
-    UNLOCK(buffer->lock);
 
     return reader;
 }
@@ -139,10 +143,11 @@ void close_reader(struct reader_state *reader)
 {
     struct buffer *buffer = reader->buffer;
 
-    LOCK(buffer->lock);
-    if (buffer->reserved_reader == reader)
-        buffer->reserved_reader = NULL;
-    UNLOCK(buffer->lock);
+    WITH_MUTEX(buffer->mutex)
+    {
+        if (buffer->reserved_reader == reader)
+            buffer->reserved_reader = NULL;
+    }
 
     free(reader);
 }
@@ -153,40 +158,37 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
     struct buffer *buffer = reader->buffer;
     void *block;
 
-    LOCK(buffer->lock);
-
-    struct frame_info *frame_info = &buffer->frame_info[reader->index_out];
-    /* Wait until one of the following conditions is satisfied:
-     *  1. We're stopped by setting running to false
-     *  2. The out and in indexes don't coincide
-     *  3. We haven't reported a gap yet and the new frame starts a new gap. */
-    while (reader->running  &&
-           reader->index_out == buffer->index_in  &&
-           (reader->gap_reported  ||  !frame_info->gap)  &&
-           pwait_timeout(&buffer->lock, 2, 0))
-        ;
-
-    if (!reader->running)
-        block = NULL;
-    else if (frame_info->gap  &&  !reader->gap_reported)
-        /* This block is preceded by a gap.  Return a gap indicator this time,
-         * we'll return the block itself next time. */
-        block = NULL;
-    else if (reader->index_out == buffer->index_in)
+    WITH_MUTEX(buffer->mutex)
     {
-        /* If we get here there must have been a timeout.  This is definitely
-         * not normal, log and treat as no data. */
-        log_error("Timeout waiting for circular buffer");
-        block = NULL;
-    }
-    else
-    {
-        block = get_buffer(buffer, reader->index_out);
-        if (timestamp)
-            *timestamp = frame_info->timestamp;
-    }
+        struct frame_info *frame_info = &buffer->frame_info[reader->index_out];
+        /* Wait until one of the following conditions is satisfied:
+         *  1. We're stopped by setting running to false
+         *  2. The out and in indexes don't coincide
+         *  3. We haven't reported a gap yet and the new frame starts a new gap. */
+        struct timespec timeout = {.tv_sec = 2};
+        while (reader->running  &&
+               reader->index_out == buffer->index_in  &&
+               (reader->gap_reported  ||  !frame_info->gap)  &&
+               pwait_timeout(&buffer->mutex, &buffer->signal, &timeout, CLOCK_MONOTONIC))
+            ;
 
-    UNLOCK(buffer->lock);
+        if (!reader->running || (frame_info->gap  &&  !reader->gap_reported))
+            block = NULL;
+        else if (reader->index_out == buffer->index_in)
+        {
+            /* If we get here there must have been a timeout.  This is definitely
+             * not normal, log and treat as no data. */
+            log_error("Timeout waiting for circular buffer");
+            block = NULL;
+        }
+        else
+        {
+            block = get_buffer(buffer, reader->index_out);
+            if (timestamp)
+                *timestamp = frame_info->timestamp;
+        }
+
+    }
 
     reader->gap_reported = block == NULL;
     return block;
@@ -196,10 +198,11 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
 void interrupt_reader(struct reader_state *reader)
 {
     struct buffer *buffer = reader->buffer;
-    LOCK(buffer->lock);
-    reader->running = false;
-    pbroadcast(&reader->buffer->lock);
-    UNLOCK(buffer->lock);
+    WITH_MUTEX(buffer->mutex)
+    {
+        reader->running = false;
+        BROADCAST(buffer->signal);
+    }
 }
 
 
@@ -225,23 +228,23 @@ static bool check_underflow(
 }
 
 
-bool release_read_block(struct reader_state *reader)
+error__t release_read_block(struct reader_state *reader)
 {
     /* Grab consistent snapshot of current buffer position. */
     size_t index_in, cycle_count;
     struct buffer *buffer = reader->buffer;
-    LOCK(buffer->lock);
-    index_in    = buffer->index_in;
-    cycle_count = buffer->cycle_count;
-    UNLOCK(buffer->lock);
-
+    WITH_MUTEX(buffer->mutex)
+    {
+        index_in    = buffer->index_in;
+        cycle_count = buffer->cycle_count;
+    }
     if (check_underflow(reader, index_in, cycle_count))
     {
         /* Normal case.  Advance to point to the next block. */
         reader->index_out = advance_index(buffer, reader->index_out);
         if (reader->index_out == 0)
             reader->cycle_count += 1;
-        return true;
+        return ERROR_OK;
     }
     else
     {
@@ -270,34 +273,34 @@ bool release_write_block(struct buffer *buffer, bool gap, uint64_t timestamp)
 {
     gap = gap || buffer->write_blocked;     // Allow blocking override
     volatile bool blocked = false;          // Implicit longjmp in [UN]LOCK
-
-    LOCK(buffer->lock);
-    if (gap)
-        /* If we're deliberately writing a gap there's nothing more to do. */
-        buffer->frame_info[buffer->index_in].gap = true;
-    else
+    WITH_MUTEX(buffer->mutex)
     {
-        /* If a gap isn't forced we might still have to make one if we can't
-         * actually advance. */
-        size_t new_index = advance_index(buffer, buffer->index_in);
-        /* Check for presence of blocking reserved reader. */
-        blocked = buffer->reserved_reader  &&
-            new_index == buffer->reserved_reader->index_out;
-        if (blocked)
-            /* Whoops.  Can't advance, instead force a gap and fail. */
+        if (gap)
+            /* If we're deliberately writing a gap there's nothing more to do. */
             buffer->frame_info[buffer->index_in].gap = true;
         else
         {
-            /* This is the normal case: fresh data to be stored. */
-            buffer->frame_info[buffer->index_in].timestamp = timestamp;
-            buffer->index_in = new_index;
-            buffer->frame_info[new_index].gap = false;
-            if (new_index == 0)
-                buffer->cycle_count += 1;
+            /* If a gap isn't forced we might still have to make one if we can't
+             * actually advance. */
+            size_t new_index = advance_index(buffer, buffer->index_in);
+            /* Check for presence of blocking reserved reader. */
+            blocked = buffer->reserved_reader  &&
+                new_index == buffer->reserved_reader->index_out;
+            if (blocked)
+                /* Whoops.  Can't advance, instead force a gap and fail. */
+                buffer->frame_info[buffer->index_in].gap = true;
+            else
+            {
+                /* This is the normal case: fresh data to be stored. */
+                buffer->frame_info[buffer->index_in].timestamp = timestamp;
+                buffer->index_in = new_index;
+                buffer->frame_info[new_index].gap = false;
+                if (new_index == 0)
+                    buffer->cycle_count += 1;
+            }
         }
+        BROADCAST(buffer->signal);
     }
-    pbroadcast(&buffer->lock);
-    UNLOCK(buffer->lock);
 
     return !blocked;
 }
@@ -339,11 +342,14 @@ uint64_t get_timestamp(void)
 }
 
 
-bool create_buffer(
+error__t create_buffer(
     struct buffer **buffer, size_t block_size, size_t block_count)
 {
-    if (!TEST_NULL(*buffer = malloc(sizeof(struct buffer))))
-        return false;
+    error__t error =
+        TEST_OK(*buffer = malloc(sizeof(struct buffer)));
+
+    if (error)
+        return error;
 
     (*buffer)->block_size = block_size;
     (*buffer)->block_count = block_count;
@@ -351,12 +357,13 @@ bool create_buffer(
      * disk with direct I/O. */
     (*buffer)->frame_buffer = valloc(block_count * block_size);
     (*buffer)->frame_info = calloc(block_count, sizeof(struct frame_info));
-    initialise_locking(&(*buffer)->lock);
+    ASSERT_OK(pthread_mutex_init(&(*buffer)->mutex, NULL));
+    ASSERT_OK(pthread_cond_init(&(*buffer)->signal, NULL));
     (*buffer)->index_in = 0;
     (*buffer)->write_blocked = false;
     (*buffer)->cycle_count = 0;
     (*buffer)->reserved_reader = NULL;
     return
-        TEST_NULL((*buffer)->frame_buffer)  &&
-        TEST_NULL((*buffer)->frame_info);
+        TEST_OK((*buffer)->frame_buffer)  ?:
+        TEST_OK((*buffer)->frame_info) ;
 }

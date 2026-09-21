@@ -27,6 +27,7 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+#include <bits/pthreadtypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -39,7 +40,9 @@
 #include <errno.h>
 #include <sys/mman.h>
 
+#include "common.h"
 #include "error.h"
+
 #include "fa_sniffer.h"
 #include "mask.h"
 #include "buffer.h"
@@ -82,8 +85,8 @@ static unsigned int input_decimation_count;
  * disk, the current block is either being worked on or being written to disk.
  * The request_read() function ensures that the previously current block is
  * written and therefore is available. */
-DECLARE_LOCKING(transform_lock);
-
+static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t transform_signal = PTHREAD_COND_INITIALIZER;
 static size_t page_size;    // 4096
 
 
@@ -718,9 +721,10 @@ static unsigned int binary_search(uint64_t timestamp, bool *first_block)
 uint64_t timestamp_to_index_ts(uint64_t timestamp)
 {
     uint64_t result;
-    LOCK(transform_lock);
-    result = data_index[binary_search(timestamp, NULL)].timestamp;
-    UNLOCK(transform_lock);
+    WITH_MUTEX(transform_mutex)
+    {
+        result = data_index[binary_search(timestamp, NULL)].timestamp;
+    }
     return result;
 }
 
@@ -783,19 +787,18 @@ bool timestamp_to_start(
     unsigned int *block, unsigned int *offset)
 {
     bool ok;
-    LOCK(transform_lock);
-
-    bool first_block;
-    timestamp_to_block(timestamp, true, &first_block, block, offset);
-    ok =
-        TEST_OK_(
-            *block != header->current_major_block, "Start time too late")  &&
-        TEST_OK_(all_data  ||  data_index[*block].timestamp <= timestamp,
-            first_block ? "Start time too early" : "Start time in data gap");
-    if (ok)
-        *samples_available = compute_samples(*block, *offset);
-
-    UNLOCK(transform_lock);
+    WITH_MUTEX(transform_mutex)
+    {
+        bool first_block;
+        timestamp_to_block(timestamp, true, &first_block, block, offset);
+        ok =
+            TEST_OK_(
+                *block != header->current_major_block, "Start time too late")  &&
+            TEST_OK_(all_data  ||  data_index[*block].timestamp <= timestamp,
+                first_block ? "Start time too early" : "Start time in data gap");
+        if (ok)
+            *samples_available = compute_samples(*block, *offset);
+    }
     return ok;
 }
 

@@ -40,6 +40,7 @@
 #include <fcntl.h>
 #include <errno.h>
 
+#include "common.h"
 #include "error.h"
 #include "fa_sniffer.h"
 #include "mask.h"
@@ -148,14 +149,14 @@ static const struct convert
     { miDOUBLE, convert_xy_double,  sizeof(double) },
 };
 
-static bool convert_datatype(int data_type, size_t *data_size)
+static error__t convert_datatype(int data_type, size_t *data_size)
 {
-    for (unsigned int i = 0; i < ARRAY_SIZE(convert_type); i ++)
+    for (unsigned int i = 0; i < ARRAY_SIZE(convert_type); i++)
         if (convert_type[i].data_type == data_type)
         {
             convert_row = convert_type[i].convert;
             *data_size  = convert_type[i].data_size;
-            return true;
+            return ERROR_OK;
         }
     return FAIL_("Can't handle data of type %d", data_type);
 }
@@ -205,53 +206,51 @@ static void prepare_id0(const struct matlab_matrix *id0)
 
 
 /* Validation of matrix.  Must be non empty, real and the right shape. */
-static bool check_dimensions(
+static error__t check_dimensions(
     const char *name, const struct matlab_matrix *matrix,
     unsigned int max_dims, unsigned int cols)
 {
     return
         TEST_OK_(
-            matrix->real.size > 0, "Empty array for %s", name)  &&
+            matrix->real.size > 0, "Empty array for %s", name)  ?:
         TEST_OK_(
             2 <= matrix->dim_count  &&  matrix->dim_count <= max_dims,
-            "Wrong number of dimensions for %s", name)  &&
+            "Wrong number of dimensions for %s", name)  ?:
         TEST_OK_(
-            matrix->dims[0] == cols, "Wrong shape array for %s", name)  &&
+            matrix->dims[0] == cols, "Wrong shape array for %s", name)  ?:
         TEST_OK_(
             !matrix->complex_data, "Unexpected complex data for %s", name);
 }
 
 /* Searches matlab file for the arrays we need. */
-static bool prepare_replay_data(struct region *region)
+static error__t prepare_replay_data(struct region *region)
 {
     bool found_data, found_ids, found_id0;
     struct matlab_matrix data, ids, id0;
     size_t data_size;
     unsigned int columns;
-    bool ok =
+    return
         /* Prepare and validate the data area. */
-        find_matrix_by_name(region, "data", &found_data, &data)  &&
-        TEST_OK_(found_data, "No data element in replay file")  &&
-        check_dimensions("data", &data, 3, 2)  &&
-        convert_datatype(data.data_type, &data_size)  &&
-        DO_(prepare_data_array(&data, data_size, &columns))  &&
+        find_matrix_by_name(region, "data", &found_data, &data)  ?:
+        TEST_OK_(found_data, "No data element in replay file")  ?:
+        check_dimensions("data", &data, 3, 2)  ?:
+        convert_datatype(data.data_type, &data_size)  ?:
+        DO(prepare_data_array(&data, data_size, &columns))  ?:
 
         /* Prepare and validate the array of ids. */
-        find_matrix_by_name(region, "ids",  &found_ids, &ids)  &&
-        IF_(found_ids,
-            check_dimensions("ids", &ids, 2, 1)  &&
-            TEST_OK_(ids.dims[1] == columns, "Ids don't match data")  &&
-            TEST_OK_(ids.data_type == miUINT8, "Bad datatype for ids")  &&
-            DO_(prepare_index_array(&ids, columns)))  &&
+        find_matrix_by_name(region, "ids",  &found_ids, &ids)  ?:
+        IF(found_ids,
+            check_dimensions("ids", &ids, 2, 1)  ?:
+            TEST_OK_(ids.dims[1] == columns, "Ids don't match data")  ?:
+            TEST_OK_(ids.data_type == miUINT8, "Bad datatype for ids")  ?:
+            DO(prepare_index_array(&ids, columns)))  ?:
 
         /* Prepare id0 if present. */
-        find_matrix_by_name(region, "id0", &found_id0, &id0)  &&
-        IF_(found_id0,
-            check_dimensions("id0", &id0, 2, 1)  &&
-            TEST_OK_(id0.data_type == miINT32, "Bad datatype for id0")  &&
-            DO_(prepare_id0(&id0)));
-
-    return ok;
+        find_matrix_by_name(region, "id0", &found_id0, &id0)  ?:
+        IF(found_id0,
+            check_dimensions("id0", &id0, 2, 1)  ?:
+            TEST_OK_(id0.data_type == miINT32, "Bad datatype for id0")  ?:
+            DO(prepare_id0(&id0)));
 }
 
 
@@ -283,22 +282,25 @@ static const struct sniffer_context sniffer_replay = {
 };
 
 
-const struct sniffer_context *initialise_replay(
-    const char *replay_filename, unsigned int _fa_entry_count)
+error__t initialise_replay(
+    const char *replay_filename, unsigned int _fa_entry_count,
+    const struct sniffer_context **context)
 {
     fa_entry_count = _fa_entry_count;
 
     int file;
     struct region region;
-    bool ok =
+    error__t error =
         TEST_IO_(file = open(replay_filename, O_RDONLY),
-            "Unable to open replay file \"%s\"", replay_filename)  &&
+            "Unable to open replay file \"%s\"", replay_filename)  ?:
         /* For simplicity, just map the entire file into memory! */
-        map_matlab_file(file, &region)  &&
-        prepare_replay_data(&region)  &&
+        map_matlab_file(file, &region)  ?:
+        prepare_replay_data(&region)  ?:
 
         /* Finally prepare the replay sleep target.  This ensures we pace the
          * data correctly. */
         TEST_IO(clock_gettime(CLOCK_MONOTONIC, &next_sleep));
-    return ok ? &sniffer_replay : NULL;
+    if (!error)
+        *context = &sniffer_replay;
+    return error;
 }

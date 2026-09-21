@@ -31,20 +31,21 @@
  * alternate versions of the sniffer. */
 struct sniffer_context
 {
-    bool (*reset)(void);
-    bool (*read)(struct fa_row *block, size_t block_size, uint64_t *timestamp);
-    bool (*status)(struct fa_status *status);
-    bool (*interrupt)(void);
+    error__t (*reset)(void);
+    error__t (*read)(struct fa_row *block, size_t block_size, uint64_t *timestamp);
+    error__t (*status)(struct fa_status *status);
+    error__t (*interrupt)(void);
 };
 
-const struct sniffer_context *initialise_sniffer_device(
-    const char *device_name, unsigned int fa_entry_count);
-const struct sniffer_context *initialise_empty_sniffer(void);
+error__t initialise_sniffer_device(
+    const char *device_name, unsigned int fa_entry_count,
+    const struct sniffer_context **context);
+error__t initialise_empty_sniffer(const struct sniffer_context **context);
 
 struct buffer;
 void configure_sniffer(
     struct buffer *buffer, const struct sniffer_context *sniffer_context);
-bool start_sniffer(bool boost_priority);
+error__t start_sniffer(bool boost_priority);
 
 
 bool get_sniffer_status(struct fa_status *status);

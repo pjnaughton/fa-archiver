@@ -38,6 +38,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
+#include "common.h"
 #include "error.h"
 #include "fa_sniffer.h"
 #include "mask.h"
@@ -252,29 +253,30 @@ bool nonempty_region(const struct region *region)
 }
 
 
-bool map_matlab_file(int file, struct region *region)
+error__t map_matlab_file(int file, struct region *region)
 {
     struct stat st;
     void *base;
     return
-        TEST_IO(fstat(file, &st))  &&
-        TEST_OK_(st.st_size > 128, "Matlab file too small")  &&
+        TEST_IO(fstat(file, &st))  ?:
+        TEST_OK_(st.st_size > 128, "Matlab file too small")  ?:
         TEST_IO(
             base = mmap(
-                NULL, (size_t) st.st_size, PROT_READ, MAP_SHARED, file, 0))  &&
+                NULL, (size_t) st.st_size, PROT_READ, MAP_SHARED, file, 0))  ?:
         TEST_OK_(
             *((uint32_t *)(base + 124)) == MATLAB_HEADER_MARK,
-            "Invalid matlab header")  &&
-        DO_(
+            "Invalid matlab header")  ?:
+        DO(
             region->start = base;
             region->size = (size_t) st.st_size;
             region->ptr = base + 128);
 }
 
 
-bool read_data_element(struct region *region, struct region *result, int *type)
+error__t read_data_element(struct region *region, struct region *result, int *type)
 {
     size_t space = region->size - (size_t) (region->ptr - region->start);
+    // What is this 8?
     if (space < 8)
         return FAIL_("Region too small for any more data");
     else
@@ -286,7 +288,7 @@ bool read_data_element(struct region *region, struct region *result, int *type)
             /* Special compact format with type and size compressed into one
              * word. */
             *type = tag & 0xffff;
-            unsigned int size = tag >> 16;
+            uint32_t size = tag >> 16;
             result->start = region->ptr + 4;
             result->ptr   = region->ptr + 4;
             result->size = size;
@@ -296,8 +298,8 @@ bool read_data_element(struct region *region, struct region *result, int *type)
         else
         {
             /* Normal format. */
-            *type = (int) tag;
-            unsigned int size = elements[1];
+            *type = tag;
+            uint32_t size = elements[1];
             result->size = size;
             result->start = region->ptr + 8;
             result->ptr   = region->ptr + 8;
@@ -316,20 +318,20 @@ bool read_data_element(struct region *region, struct region *result, int *type)
 }
 
 
-static bool validate_matrix_dimensions(const struct matlab_matrix *matrix)
+static error__t validate_matrix_dimensions(const struct matlab_matrix *matrix)
 {
     size_t size = lookup_size(matrix->data_type);
-    bool ok = true;
-    for (unsigned int i = 0; ok  &&  i < matrix->dim_count; i ++)
+    error__t error = ERROR_OK;
+    for (unsigned int i = 0; !error  &&  i < matrix->dim_count; i ++)
     {
-        ok = TEST_OK_(matrix->dims[i] > 0, "Negative dimension!");
+        error = TEST_OK_(matrix->dims[i] > 0, "Negative dimension!");
         size *= matrix->dims[i];
     }
     return TEST_OK_(size == matrix->real.size, "Array size mismatch");
 }
 
 
-bool read_matlab_matrix(
+error__t read_matlab_matrix(
     const struct region *region, struct matlab_matrix *matrix)
 {
     struct region input = *region;
@@ -338,66 +340,60 @@ bool read_matlab_matrix(
     matrix->imag = (struct region) { NULL, 0, {NULL} };
     return
         /* First we expect an miUINT32 of 8 bytes. */
-        read_data_element(&input, &field, &type)  &&
+        read_data_element(&input, &field, &type)  ?:
         TEST_OK_(type == miUINT32  &&  field.size == 8,
-            "Expected array flags")  &&
-        DO_(
+            "Expected array flags")  ?:
+        DO(
             matrix->complex_data = !!(field.ptr_char[1] & 0x08);
             matrix->logical_data = !!(field.ptr_char[1] & 0x02);
-            matrix->data_class = field.ptr_char[0])  &&
+            matrix->data_class = field.ptr_char[0])  ?:
 
         /* Next the dimensions array. */
-        read_data_element(&input, &field, &type)  &&
-        TEST_OK_(type == miINT32, "Expected dimensions array")  &&
-        DO_(
+        read_data_element(&input, &field, &type)  ?:
+        TEST_OK_(type == miINT32, "Expected dimensions array")  ?:
+        DO(
             matrix->dim_count = (unsigned int) field.size / 4;
-            matrix->dims = field.start)  &&
+            matrix->dims = field.start)  ?:
 
         /* The array name. */
-        read_data_element(&input, &field, &type)  &&
-        TEST_OK_(type == miINT8, "Expected array name")  &&
-        DO_(
+        read_data_element(&input, &field, &type)  ?:
+        TEST_OK_(type == miINT8, "Expected array name")  ?:
+        DO(
             matrix->name_length = field.size;
-            matrix->name = field.start)  &&
+            matrix->name = field.start)  ?:
 
         /* The real part of the data and optionally the imaginary part. */
-        read_data_element(&input, &matrix->real, &matrix->data_type)  &&
-        IF_(matrix->complex_data,
-            read_data_element(&input, &matrix->imag, &type)  &&
+        read_data_element(&input, &matrix->real, &matrix->data_type)  ?:
+        IF(matrix->complex_data,
+            read_data_element(&input, &matrix->imag, &type)  ?:
             TEST_OK_(
-                type == matrix->data_type  &&
+                type == matrix->data_type  ?:
                 matrix->imag.size == matrix->real.size,
-                "Imaginary and real parts should be the same type of data"))  &&
+                "Imaginary and real parts should be the same type of data"))  ?:
 
-        validate_matrix_dimensions(matrix)  &&
+        validate_matrix_dimensions(matrix)  ?:
 
         /* That's supposed to be the lot! */
         TEST_OK_(!nonempty_region(&input), "Unexpected extra data");
 }
 
 
-bool find_matrix_by_name(
+error__t find_matrix_by_name(
     const struct region *region, const char *name,
     bool *found, struct matlab_matrix *matrix)
 {
     struct region input = *region;
     struct region element;
     *found = false;
-    bool ok = true;
-    while (ok  &&  nonempty_region(&input))
+    error__t error = ERROR_OK;
+    while (!error  &&  !(*found)  &&  nonempty_region(&input))
     {
         int type;
-        ok = read_data_element(&input, &element, &type);
-        if (ok  &&  type == miMATRIX)
-        {
-            ok = read_matlab_matrix(&element, matrix);
-            if (ok  &&
-                strncmp(name, matrix->name, matrix->name_length) == 0)
-            {
-                *found = true;
-                return true;
-            }
-        }
+        error = read_data_element(&input, &element, &type)  ?:
+                IF(type == miMATRIX,
+                     read_matlab_matrix(&element, matrix)  ?:
+                     IF(strncmp(name, matrix->name, matrix->name_length) == 0,
+                         DO(*found = true)));
     }
-    return ok;
+    return error;
 }

@@ -42,6 +42,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "common.h"
 #include "error.h"
 #include "buffer.h"
 #include "fa_sniffer.h"
@@ -73,7 +74,7 @@ static struct decimated_data *dd_data;  // Double decimated data
 /* Opens and locks the archive for direct IO and maps the three in memory
  * regions directly into memory.  Returns the configured input block size and
  * number of FA ids per capture frame. */
-bool initialise_disk_writer(
+error__t initialise_disk_writer(
     const char *file_name, uint32_t *input_block_size, uint32_t *fa_entry_count,
     unsigned int events_fa_id)
 {
@@ -86,24 +87,24 @@ bool initialise_disk_writer(
              * the pattern of access in this application is specialised enough
              * that I think O_DIRECT is appropriate. */
             disk_fd = open(file_name, O_RDWR | O_DIRECT | O_LARGEFILE),
-            "Unable to open archive file \"%s\"", file_name)  &&
-        lock_archive(disk_fd)  &&
+            "Unable to open archive file \"%s\"", file_name)  ?:
+        lock_archive(disk_fd)  ?:
         TEST_IO(
             header = mmap(NULL, DISK_HEADER_SIZE,
-                PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd, 0))  &&
-        get_filesize(disk_fd, &disk_size)  &&
-        validate_header(header, disk_size)  &&
-        DO_(*input_block_size = header->input_block_size;
-            *fa_entry_count   = header->fa_entry_count)  &&
+                PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd, 0))  ?:
+        get_filesize(disk_fd, &disk_size)  ?:
+        validate_header(header, disk_size)  ?:
+        DO(*input_block_size = header->input_block_size;
+            *fa_entry_count  = header->fa_entry_count)  ?:
         TEST_IO(
             data_index = mmap(NULL, (size_t) header->index_data_size,
                 PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
-                (off_t) header->index_data_start))  &&
+                (off_t) header->index_data_start))  ?:
         TEST_IO(
             dd_data = mmap(NULL, (size_t) header->dd_data_size,
                 PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
-                (off_t) header->dd_data_start))  &&
-        DO_(initialise_transform(header, data_index, dd_data, events_fa_id));
+                (off_t) header->dd_data_start))  ?:
+        DO(initialise_transform(header, data_index, dd_data, events_fa_id));
 }
 
 static void close_disk(void)
@@ -126,7 +127,8 @@ static void close_disk(void)
  * interlocked with this thread so that reading is blocked while a write is
  * currently in progress. */
 
-DECLARE_LOCKING(writer_lock);
+static pthread_mutex_t writer_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t writer_signal = PTHREAD_COND_INITIALIZER;
 
 /* Current write request. */
 static bool writing_active = false;
@@ -136,68 +138,74 @@ static size_t writing_length;
 
 
 /* Ensures entire block is written even if interrupted. */
-static bool do_write(int file, void *buffer, size_t length)
+static error__t do_write(int file, void *buffer, size_t length)
 {
-    while (length > 0)
+    error__t error = ERROR_OK;
+    while (length > 0  && !error)
     {
         ssize_t tx;
-        if (!TEST_OK(tx = write(file, buffer, length)))
-            return false;
-        length -= (size_t) tx;
-        buffer += (size_t) tx;
+        error =
+            TEST_OK(tx = write(file, buffer, length))  ?:
+            DO(length -= (size_t) tx; buffer += (size_t) tx);
     }
-    return true;
+    return error;
 }
 
 static void *writer_thread(void *context)
 {
-    bool ok = true;
-    while (ok  &&  writer_running)
+    error__t error = ERROR_OK;
+    while (!error  &&  writer_running)
     {
-        LOCK(writer_lock);
-        while (writer_running  &&  !writing_active)
-            pwait(&writer_lock);
-        UNLOCK(writer_lock);
+        WITH_MUTEX(writer_mutex)
+        {
+            while (writer_running  &&  !writing_active)
+                WAIT(writer_mutex, writer_signal);
+        }
 
-        ok = writing_active  &&
-            TEST_IO(lseek(disk_fd, writing_offset, SEEK_SET))  &&
+        error =
+            TEST_OK(writing_active)  ?:
+            TEST_IO(lseek(disk_fd, writing_offset, SEEK_SET))  ?:
             do_write(disk_fd, writing_block, writing_length);
 
-        LOCK(writer_lock);
-        writing_active = false;
-        pbroadcast(&writer_lock);
-        UNLOCK(writer_lock);
+        WITH_MUTEX(writer_mutex)
+        {
+            writing_active = false;
+            BROADCAST(writer_signal);
+        }
     }
     return NULL;
 }
 
 static void stop_writer_thread(void)
 {
-    LOCK(writer_lock);
-    writer_running = false;
-    pbroadcast(&writer_lock);
-    UNLOCK(writer_lock);
+    WITH_MUTEX(writer_mutex)
+    {
+        writer_running = false;
+        BROADCAST(writer_signal);
+    }
 }
 
 void schedule_write(off64_t offset, void *block, size_t length)
 {
-    LOCK(writer_lock);
-    while (writing_active)
-        pwait(&writer_lock);
-    writing_offset = offset;
-    writing_block = block;
-    writing_length = length;
-    writing_active = true;
-    pbroadcast(&writer_lock);
-    UNLOCK(writer_lock);
+    WITH_MUTEX(writer_mutex)
+    {
+        while (writing_active)
+            WAIT(writer_mutex, writer_signal);
+        writing_offset = offset;
+        writing_block = block;
+        writing_length = length;
+        writing_active = true;
+        BROADCAST(writer_signal);
+    }
 }
 
 void request_read(void)
 {
-    LOCK(writer_lock);
-    while (writing_active)
-        pwait(&writer_lock);
-    UNLOCK(writer_lock);
+    WITH_MUTEX(writer_mutex)
+    {
+        while (writing_active)
+            WAIT(writer_mutex, writer_signal);
+    }
 }
 
 
@@ -240,12 +248,12 @@ static pthread_t transform_id;
 static pthread_t writer_id;
 
 
-bool start_disk_writer(struct buffer *buffer)
+error__t start_disk_writer(struct buffer *buffer)
 {
     reader = open_reader(buffer, true);
     return
-        TEST_0(pthread_create(&writer_id, NULL, writer_thread, NULL))  &&
-        TEST_0(pthread_create(&transform_id, NULL, transform_thread, NULL));
+        TEST_PTHREAD(pthread_create(&writer_id, NULL, writer_thread, NULL))  ?:
+        TEST_PTHREAD(pthread_create(&transform_id, NULL, transform_thread, NULL));
 }
 
 
@@ -254,8 +262,8 @@ void terminate_disk_writer(void)
     log_message("Waiting for writer");
     stop_writer_thread();
     interrupt_reader(reader);
-    ASSERT_0(pthread_join(transform_id, NULL));
-    ASSERT_0(pthread_join(writer_id, NULL));
+    ASSERT_PTHREAD(pthread_join(transform_id, NULL));
+    ASSERT_PTHREAD(pthread_join(writer_id, NULL));
     close_reader(reader);
     close_disk();
 

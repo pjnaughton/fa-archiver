@@ -29,13 +29,13 @@
 
 /* First stage of disk writer initialisation: opens the archive file and loads
  * the header into memory.  Can be called before initialising buffers. */
-bool initialise_disk_writer(
+error__t initialise_disk_writer(
     const char *file_name,
     uint32_t *input_block_size, uint32_t *fa_entry_count,
     unsigned int events_fa_id);
 /* Starts writing files to disk.  Must be called after initialising the buffer
  * layer. */
-bool start_disk_writer(struct buffer *buffer);
+error__t start_disk_writer(struct buffer *buffer);
 /* Orderly shutdown of the disk writer. */
 void terminate_disk_writer(void);
 

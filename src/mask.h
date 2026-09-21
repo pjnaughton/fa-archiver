@@ -44,14 +44,14 @@ static inline void set_mask_bit(struct filter_mask *mask, unsigned int bit)
     mask->mask[bit >> 3] |= (uint8_t) (1 << (bit & 7));
 }
 
-static inline bool __pure test_mask_bit(
+static inline bool __attribute_pure__ test_mask_bit(
     const struct filter_mask *mask, unsigned int bit)
 {
     return !!(mask->mask[bit >> 3] & (1 << (bit & 7)));
 }
 
 /* Returns number of bits set in mask. */
-unsigned int __pure count_mask_bits(
+unsigned int __attribute_pure__ count_mask_bits(
     const struct filter_mask *mask, unsigned int fa_entry_count);
 
 
@@ -68,9 +68,9 @@ unsigned int format_raw_mask(
 unsigned int format_mask(
     const struct filter_mask *mask, unsigned int fa_entry_count, char *buffer);
 
-/* Formats mask in canonical form into the given string buffer.  If the buffer
- * overflows an error is reported and false returned. */
-bool format_readable_mask(
+/* Formats mask in canonical form into the given string buffer. An error is 
+ *  returned if the buffer overflows. */
+error__t format_readable_mask(
     const struct filter_mask *mask, unsigned int fa_entry_count,
     char *string, size_t length);
 
@@ -80,14 +80,16 @@ bool format_readable_mask(
  *
  *  mask = id [ "-" id ] [ "," mask ]
  *
- * Prints error message and returns false if parsing fails or mask is empty. */
-bool parse_mask(
+ * Prints error message and returns an error the if parsing fails or the mask is 
+ * empty. */
+error__t parse_mask(
     const char **string, unsigned int fa_entry_count, struct filter_mask *mask);
 
 
 /* Loads table of FA ids from given file.  Can be called with NULL file name, in
- * which case the table is initialised to empty. */
-bool load_fa_ids(const char *filename, uint32_t fa_entry_count);
+ * which case the table is initialised to empty. An error is returned if memory 
+ * allocation fails. */
+error__t load_fa_ids(const char *filename, uint32_t fa_entry_count);
 
 /* Sends list of FA ids and descriptions to the given output file. */
-bool write_fa_ids(int output, const struct filter_mask *archive_mask);
+error__t write_fa_ids(int output, const struct filter_mask *archive_mask);

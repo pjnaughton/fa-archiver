@@ -153,12 +153,12 @@ struct data_index {
 /* Two helper routines for converting sample number (within a major block) and
  * bpm id (as an index into the archive mask) into offsets into a major block
  * for both FA and D data. */
-static inline size_t __pure fa_data_offset(
+static inline size_t _pure fa_data_offset(
     struct disk_header *header, unsigned int sample, unsigned int id)
 {
     return FA_ENTRY_SIZE * (id * header->major_sample_count + sample);
 }
-static inline size_t __pure d_data_offset(
+static inline size_t _pure d_data_offset(
     struct disk_header *header, unsigned int sample, unsigned int id)
 {
     return
@@ -200,10 +200,10 @@ bool initialise_header(
     double timestamp_iir,
     uint32_t fa_entry_count);
 /* Reads the file size of the given file. */
-bool get_filesize(int disk_fd, uint64_t *file_size);
+error__t get_filesize(int disk_fd, uint64_t *file_size);
 /* Checks the given header for consistency. */
-bool validate_header(struct disk_header *header, uint64_t file_size);
+error__t validate_header(struct disk_header *header, uint64_t file_size);
 /* Outputs header information in user friendly format. */
 void print_header(FILE *out, struct disk_header *header);
 /* Locks archive for exclusive access. */
-bool lock_archive(int disk_fd);
+error__t lock_archive(int disk_fd);

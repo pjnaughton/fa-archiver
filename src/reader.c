@@ -808,7 +808,7 @@ bool process_read(int scon, const char *client_name, const char *buf)
 }
 
 
-bool initialise_reader(const char *archive)
+void initialise_reader(const char *archive)
 {
     const struct disk_header *header = get_header();
 
@@ -830,5 +830,4 @@ bool initialise_reader(const char *archive)
      * set of ids. */
     initialise_buffer_pool(
         FA_ENTRY_SIZE * header->major_sample_count, fa_entry_count);
-    return true;
 }

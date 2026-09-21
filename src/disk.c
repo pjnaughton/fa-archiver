@@ -43,6 +43,7 @@
 #include <errno.h>
 #include <math.h>
 
+#include "common.h"
 #include "error.h"
 #include "fa_sniffer.h"
 #include "mask.h"
@@ -56,14 +57,14 @@ static size_t round_to_page(size_t block_size)
     return page_size * ((block_size + page_size - 1) / page_size);
 }
 
-static bool page_aligned(uint64_t offset, const char *description)
+static error__t page_aligned(uint64_t offset, const char *description)
 {
     size_t page_size = (size_t) sysconf(_SC_PAGESIZE);
     return TEST_OK_(offset % page_size == 0,
         "Bad page alignment for %s at %"PRIu64, description, offset);
 }
 
-static bool test_power_of_2(size_t value, const char *name)
+static error__t test_power_of_2(size_t value, const char *name)
 {
     return TEST_OK_((value & -value) == value, "%s must be a power of 2", name);
 }
@@ -172,20 +173,20 @@ bool initialise_header(
 }
 
 
-static bool validate_version(struct disk_header *header)
+static error__t validate_version(struct disk_header *header)
 {
     return
         TEST_OK_(
             strncmp(header->signature, DISK_SIGNATURE,
                 sizeof(header->signature)) == 0,
-            "Invalid header signature")  &&
+            "Invalid header signature")  ?:
         TEST_OK_(header->version == DISK_VERSION,
             "Invalid header version %u, expected %u",
             header->version, DISK_VERSION);
 }
 
 
-bool validate_header(struct disk_header *header, uint64_t file_size)
+error__t validate_header(struct disk_header *header, uint64_t file_size)
 {
     COMPILE_ASSERT(sizeof(struct disk_header) <= DISK_HEADER_SIZE);
 
@@ -195,28 +196,27 @@ bool validate_header(struct disk_header *header, uint64_t file_size)
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
     unsigned int archive_mask_count;
-    errno = 0;      // Suppresses invalid error report from TEST_OK_ failures
     return
         /* Basic header validation. */
-        validate_version(header)  &&
+        validate_version(header)  ?:
 
         TEST_OK_(header->fa_entry_count <= MAX_FA_ENTRY_COUNT,
-            "FA entry count %"PRIu32" too large", header->fa_entry_count)  &&
-        DO_(archive_mask_count =
-            count_mask_bits(&header->archive_mask, header->fa_entry_count))  &&
+            "FA entry count %"PRIu32" too large", header->fa_entry_count)  ?:
+        DO(archive_mask_count =
+            count_mask_bits(&header->archive_mask, header->fa_entry_count))  ?:
 
         /* Data capture parameter validation. */
         TEST_OK_(
             archive_mask_count == header->archive_mask_count,
             "Inconsistent archive mask: %d != %"PRIu32,
-                archive_mask_count, header->archive_mask_count)  &&
-        TEST_OK_(header->archive_mask_count > 0, "Empty capture mask")  &&
+                archive_mask_count, header->archive_mask_count)  ?:
+        TEST_OK_(header->archive_mask_count > 0, "Empty capture mask")  ?:
         TEST_OK_(header->total_data_size <= file_size,
             "Data size in header larger than file size: %"PRIu64" > %"PRIu64,
-            header->total_data_size, file_size)  &&
-        test_power_of_2(header->fa_entry_count, "FA entry count")  &&
+            header->total_data_size, file_size)  ?:
+        test_power_of_2(header->fa_entry_count, "FA entry count")  ?:
         TEST_OK_(header->fa_entry_count <= MAX_FA_ENTRY_COUNT,
-            "FA entry count too large")  &&
+            "FA entry count too large")  ?:
 
         /* Data parameter validation. */
         TEST_OK_(
@@ -224,13 +224,13 @@ bool validate_header(struct disk_header *header, uint64_t file_size)
                 header->major_sample_count,
             "Invalid first decimation: %"PRIu32" * %"PRIu32" != %"PRIu32,
                 header->d_sample_count, first_decimation,
-                header->major_sample_count)  &&
+                header->major_sample_count)  ?:
         TEST_OK_(
             header->dd_sample_count << header->second_decimation_log2 ==
             header->d_sample_count,
             "Invalid second decimation: %"PRIu32" * %"PRIu32" != %"PRIu32,
                 header->dd_sample_count, second_decimation,
-                header->d_sample_count)  &&
+                header->d_sample_count)  ?:
         TEST_OK_(
             header->archive_mask_count * (
                 header->major_sample_count * FA_ENTRY_SIZE +
@@ -241,54 +241,54 @@ bool validate_header(struct disk_header *header, uint64_t file_size)
                 header->archive_mask_count,
                 header->major_sample_count, FA_ENTRY_SIZE,
                 header->d_sample_count, sizeof(struct decimated_data),
-                header->major_block_size)  &&
+                header->major_block_size)  ?:
         TEST_OK_(
             header->major_block_count * sizeof(struct data_index) <=
             header->index_data_size,
             "Invalid index block size: %"PRIu32" * %zd > %"PRIu32,
                 header->major_block_count, sizeof(struct data_index),
-                header->index_data_size)  &&
+                header->index_data_size)  ?:
         TEST_OK_(
             header->dd_sample_count * header->major_block_count ==
                 header->dd_total_count,
             "Invalid total DD count: %"PRIu32" * %"PRIu32" != %"PRIu32,
                 header->dd_sample_count, header->major_block_count,
-                header->dd_total_count)  &&
+                header->dd_total_count)  ?:
         TEST_OK_(
             header->dd_total_count * header->archive_mask_count *
                 sizeof(struct decimated_data) <= header->dd_data_size,
             "DD area too small: %"PRIu32" * %"PRIu32" * %zd > %"PRIu64,
                 header->dd_total_count, header->archive_mask_count,
-                sizeof(struct decimated_data), header->dd_data_size)  &&
+                sizeof(struct decimated_data), header->dd_data_size)  ?:
 
         TEST_OK_(
             0 < header->timestamp_iir  &&  header->timestamp_iir <= 1,
-            "Invalid timetampt IIR: %g\n", header->timestamp_iir)  &&
+            "Invalid timetampt IIR: %g\n", header->timestamp_iir)  ?:
 
         /* Check page alignment. */
-        page_aligned(header->index_data_size, "index size")  &&
-        page_aligned(header->dd_data_size, "DD size")  &&
-        page_aligned(header->major_block_size, "major block")  &&
-        page_aligned(header->index_data_start, "index area")  &&
-        page_aligned(header->dd_data_start, "DD data area")  &&
-        page_aligned(header->major_data_start, "major data area")  &&
+        page_aligned(header->index_data_size, "index size")  ?:
+        page_aligned(header->dd_data_size, "DD size")  ?:
+        page_aligned(header->major_block_size, "major block")  ?:
+        page_aligned(header->index_data_start, "index area")  ?:
+        page_aligned(header->dd_data_start, "DD data area")  ?:
+        page_aligned(header->major_data_start, "major data area")  ?:
 
         /* Check data areas. */
         TEST_OK_(header->index_data_start >= DISK_HEADER_SIZE,
             "Unexpected index data start: %"PRIu64" < %d",
-            header->index_data_start, DISK_HEADER_SIZE)  &&
+            header->index_data_start, DISK_HEADER_SIZE)  ?:
         TEST_OK_(
             header->dd_data_start >=
             header->index_data_start + header->index_data_size,
             "Unexpected DD data start: %"PRIu64" < %"PRIu64" + %"PRIu32,
                 header->dd_data_start,
-                header->index_data_start, header->index_data_size)  &&
+                header->index_data_start, header->index_data_size)  ?:
         TEST_OK_(
             header->major_data_start >=
             header->dd_data_start + header->dd_data_size,
             "Unexpected major data start: %"PRIu64" < %"PRIu64" + %"PRIu64,
                 header->major_data_start,
-                header->dd_data_start, header->dd_data_size)  &&
+                header->dd_data_start, header->dd_data_size)  ?:
         TEST_OK_(
             header->total_data_size >=
             header->major_data_start +
@@ -297,31 +297,31 @@ bool validate_header(struct disk_header *header, uint64_t file_size)
             "%"PRIu64" < %"PRIu64" + %"PRIu32" * %"PRIu32,
                 header->total_data_size,
                 header->major_data_start,
-                header->major_block_count, header->major_block_size)  &&
+                header->major_block_count, header->major_block_size)  ?:
         TEST_OK_(
             header->index_data_size >=
             header->major_block_count * sizeof(struct data_index),
             "Index area too small: %"PRIu32" < %"PRIu32" * %zd",
                 header->index_data_size,
-                header->major_block_count, sizeof(struct data_index))  &&
+                header->major_block_count, sizeof(struct data_index))  ?:
 
         /* Major data layout validation. */
         TEST_OK_(
             header->first_decimation_log2 > 0  &&
             header->second_decimation_log2 > 0,
             "Decimation too small: %"PRIu32", %"PRIu32,
-                first_decimation, second_decimation)  &&
+                first_decimation, second_decimation)  ?:
         TEST_OK_(
-            header->major_sample_count > 1, "Output block size too small")  &&
-        TEST_OK_(header->major_block_count > 1, "Data file too small")  &&
+            header->major_sample_count > 1, "Output block size too small")  ?:
+        TEST_OK_(header->major_block_count > 1, "Data file too small")  ?:
         TEST_OK_(
             header->input_block_size % fa_frame_size == 0,
             "Input block size doesn't match frame size: %"PRIu32", %d",
-                header->input_block_size, fa_frame_size == 0)  &&
+                header->input_block_size, fa_frame_size == 0)  ?:
         TEST_OK_(
             header->major_sample_count % input_sample_count == 0,
             "Input and major block sizes don't match: %"PRIu32", %d",
-                header->major_sample_count, input_sample_count)  &&
+                header->major_sample_count, input_sample_count)  ?:
 
         TEST_OK_(header->current_major_block < header->major_block_count,
             "Invalid current index: %"PRIu32" >= %"PRIu32,
@@ -333,9 +333,10 @@ void print_header(FILE *out, struct disk_header *header)
 {
     char mask_string[RAW_MASK_BYTES+1];
     char format_string[256];
-    if (!validate_version(header))
+    if (error_discard(validate_version(header)))
         fprintf(out,
             "WARNING: Header validation failed, data below will be invalid\n");
+
     format_raw_mask(&header->archive_mask, header->fa_entry_count, mask_string);
     if (!format_readable_mask(
             &header->archive_mask, header->fa_entry_count,
@@ -384,26 +385,22 @@ void print_header(FILE *out, struct disk_header *header)
 }
 
 
-bool lock_archive(int disk_fd)
+error__t lock_archive(int disk_fd)
 {
     return TEST_IO_(flock(disk_fd, LOCK_EX | LOCK_NB),
         "Unable to lock archive for access: already running?");
 }
 
 
-bool get_filesize(int disk_fd, uint64_t *file_size)
+error__t get_filesize(int disk_fd, uint64_t *file_size)
 {
     /* First try blocksize, if that fails try stat: the first works on a
      * block device, the second on a regular file. */
-    if (ioctl(disk_fd, BLKGETSIZE64, file_size) == 0)
-        return true;
-    else
-    {
-        struct stat st;
-        return
-            TEST_IO(fstat(disk_fd, &st))  &&
-            DO_(*file_size = (uint64_t) st.st_size)  &&
+    struct stat st;
+    return
+        IF(ioctl(disk_fd, BLKGETSIZE64, file_size) != 0,
+            TEST_IO(fstat(disk_fd, &st))  ?:
+            DO(*file_size = (uint64_t) st.st_size)  ?:
             TEST_OK_(*file_size > 0,
-                "Zero file size.  Maybe stat failed?");
-    }
+                "Zero file size.  Maybe stat failed?"));
 }

@@ -27,11 +27,11 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-bool initialise_server(
+error__t initialise_server(
     struct buffer *fa_buffer, struct buffer *decimated,
     unsigned int events_fa_id, const char *server_name,
     const char *bind_address, int port, bool extra, bool reuseaddr);
-bool start_server(void);
+error__t start_server(void);
 void terminate_server(void);
 
 /* Reports error status on the connected socket and calls pop_error_handling().
@@ -39,4 +39,4 @@ void terminate_server(void);
  * socket to signal a valid status. */
 bool report_socket_error(int scon, const char *client_name, bool ok);
 /* Controls buffering of socket. */
-bool set_socket_cork(int sock, bool cork);
+error__t set_socket_cork(int sock, bool cork);

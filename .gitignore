@@ -10,3 +10,4 @@
 /docs/papers/*/*.snm
 /docs/papers/*/*.toc
 /fa-archiver.coverity.tgz
+/.*

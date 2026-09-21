@@ -43,6 +43,7 @@
 #include <math.h>
 #include <limits.h>
 
+#include "common.h"
 #include "error.h"
 #include "buffer.h"
 
@@ -134,7 +135,7 @@ static int ioctl_version = 0;
 #define IOCTL_TIMESTAMP_VERSION     2   // Supports timestamp interrogation
 
 
-static bool reset_sniffer_device(void)
+static error__t reset_sniffer_device(void)
 {
     if (ioctl_ok)
         /* If possible use the restart command to restart the sniffer. */
@@ -142,19 +143,21 @@ static bool reset_sniffer_device(void)
     else
         return
             /* Backwards compatible code: close and reopen the device. */
-            TEST_IO(close(fa_sniffer))  &&
+            TEST_IO(close(fa_sniffer))  ?:
             TEST_IO(fa_sniffer = open(fa_sniffer_device, O_RDONLY));
 }
 
-static bool read_sniffer_device(
+static error__t read_sniffer_device(
     struct fa_row *rows, size_t length, uint64_t *timestamp)
 {
     void *buffer = rows;
     while (length > 0)
     {
         ssize_t rx = read(fa_sniffer, buffer, length);
-        if (rx <= 0)
-            return false;
+        error__t error = TEST_OK_(rx > 0, "Failed reading from \"%s\"", fa_sniffer_device);
+        if (error)
+            return error;
+
         length -= (size_t) rx;
         buffer += (size_t) rx;
     }
@@ -164,24 +167,24 @@ static bool read_sniffer_device(
         struct fa_timestamp fa_timestamp;
         return
             TEST_IO(ioctl(
-                fa_sniffer, FASNIF_IOCTL_GET_TIMESTAMP, &fa_timestamp))  &&
-            TEST_OK_(fa_timestamp.residue == 0, "Block size mismatch")  &&
-            DO_(*timestamp = fa_timestamp.timestamp);
+                fa_sniffer, FASNIF_IOCTL_GET_TIMESTAMP, &fa_timestamp))  ?:
+            TEST_OK_(fa_timestamp.residue == 0, "Block size mismatch")  ?:
+            DO(*timestamp = fa_timestamp.timestamp);
     }
-    else
-        return DO_(*timestamp = get_timestamp());
+
+    return DO(*timestamp = get_timestamp());
 }
 
-static bool read_sniffer_status(struct fa_status *status)
+static error__t read_sniffer_status(struct fa_status *status)
 {
     return TEST_IO_(ioctl(fa_sniffer, FASNIF_IOCTL_GET_STATUS, status),
         "Unable to read sniffer status");
 }
 
-static bool interrupt_sniffer_device(void)
+static error__t interrupt_sniffer_device(void)
 {
     return
-        TEST_OK_(ioctl_ok, "Interrupt not supported")  &&
+        TEST_OK_(ioctl_ok, "Interrupt not supported")  ?:
         TEST_IO(ioctl(fa_sniffer, FASNIF_IOCTL_HALT));
 }
 
@@ -192,38 +195,36 @@ static const struct sniffer_context sniffer_device = {
     .interrupt = interrupt_sniffer_device,
 };
 
-const struct sniffer_context *initialise_sniffer_device(
-    const char *device_name, unsigned int fa_entry_count)
+error__t initialise_sniffer_device(
+    const char *device_name, unsigned int fa_entry_count, const struct sniffer_context **context)
 {
     fa_sniffer_device = device_name;
-    bool ok = TEST_IO_(
-        fa_sniffer = open(fa_sniffer_device, O_RDONLY),
-        "Can't open sniffer device %s", fa_sniffer_device);
-    ioctl_ok = ok  &&  TEST_IO_(
-        ioctl_version = ioctl(fa_sniffer, FASNIF_IOCTL_GET_VERSION),
-        "Sniffer device doesn't support ioctl interface");
-    if (ioctl_ok)
-        log_message("Sniffer ioctl version: %d", ioctl_version);
-    if (ioctl_version >= IOCTL_TIMESTAMP_VERSION)
-    {
-        /* This API lets us set the FA entry count. */
-        int current_count;
-        ok = ok  &&
+    int current_count;
+    error__t error =
+        TEST_IO_(
+            fa_sniffer = open(fa_sniffer_device, O_RDONLY),
+            "Can't open sniffer device %s", fa_sniffer_device)  ?:
+        TEST_IO_(
+            ioctl_version = ioctl(fa_sniffer, FASNIF_IOCTL_GET_VERSION),
+            "Sniffer device doesn't support ioctl interface");
+        DO(log_message("Sniffer ioctl version: %d", ioctl_version))  ?:
+        IF_ELSE(ioctl_version >= IOCTL_TIMESTAMP_VERSION,
             TEST_IO(
                 current_count = ioctl(
-                    fa_sniffer, FASNIF_IOCTL_GET_ENTRY_COUNT)) &&
-            IF_((unsigned int) current_count != fa_entry_count,
+                    fa_sniffer, FASNIF_IOCTL_GET_ENTRY_COUNT))  ?:
+            IF((unsigned int) current_count != fa_entry_count,
                 /* If we need to change the entry count we need to close and
                  * reopen the sniffer handle to avoid getting mis-sized data. */
                 TEST_IO_(ioctl(
                     fa_sniffer, FASNIF_IOCTL_SET_ENTRY_COUNT, &fa_entry_count),
-                    "Unable to set sniffer count to %u", fa_entry_count) &&
-                TEST_IO(close(fa_sniffer))  &&
-                TEST_IO(fa_sniffer = open(fa_sniffer_device, O_RDONLY)));
-    }
-    else
-        ok = ok  &&  TEST_OK_(fa_entry_count == 256, "Invalid FA entry count");
-    return ok ? &sniffer_device : NULL;
+                    "Unable to set sniffer count to %u", fa_entry_count) ?:
+                TEST_IO(close(fa_sniffer))  ?:
+                TEST_IO(fa_sniffer = open(fa_sniffer_device, O_RDONLY))),
+        // Else
+            TEST_OK_(fa_entry_count == 256, "Invalid FA entry count"));
+    if (!error)
+        *context = &sniffer_device;
+    return error;
 }
 
 
@@ -231,17 +232,17 @@ const struct sniffer_context *initialise_sniffer_device(
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Empty sniffer device, never delivers data, useful for read-only archiver. */
 
-static bool reset_empty_sniffer(void) { return true; }
-static bool read_empty_sniffer(
+static error__t reset_empty_sniffer(void) { return ERROR_OK; }
+static error__t read_empty_sniffer(
     struct fa_row *block, size_t block_size, uint64_t *timestamp)
 {
-    return false;
+    return FAIL_("Cannot read from empty sniffer");
 }
-static bool status_empty_sniffer(struct fa_status *status)
+static error__t status_empty_sniffer(struct fa_status *status)
 {
     return FAIL_("No status for empty sniffer");
 }
-static bool interrupt_empty_sniffer(void) { return true; }
+static error__t interrupt_empty_sniffer(void) { return ERROR_OK; }
 
 static const struct sniffer_context empty_sniffer = {
     .reset = reset_empty_sniffer,
@@ -250,9 +251,10 @@ static const struct sniffer_context empty_sniffer = {
     .interrupt = interrupt_empty_sniffer,
 };
 
-const struct sniffer_context *initialise_empty_sniffer(void)
+error__t initialise_empty_sniffer(const struct sniffer_context** context)
 {
-    return &empty_sniffer;
+    *context = &empty_sniffer;
+    return ERROR_OK;
 }
 
 
@@ -268,29 +270,29 @@ void configure_sniffer(
     sniffer_context = sniffer;
 }
 
-bool start_sniffer(bool boost_priority)
+error__t start_sniffer(bool boost_priority)
 {
     pthread_attr_t attr;
     return
-        TEST_0(pthread_attr_init(&attr))  &&
-        IF_(boost_priority,
+        TEST_PTHREAD(pthread_attr_init(&attr))  ?:
+        IF(boost_priority,
             /* If requested boost the thread priority and configure FIFO
              * scheduling to ensure that this thread gets absolute maximum
              * priority. */
-            TEST_0(pthread_attr_setinheritsched(
-                &attr, PTHREAD_EXPLICIT_SCHED))  &&
-            TEST_0(pthread_attr_setschedpolicy(&attr, SCHED_FIFO))  &&
-            TEST_0(pthread_attr_setschedparam(
-                &attr, &(struct sched_param) { .sched_priority = 1 })))  &&
-        TEST_0_(pthread_create(&sniffer_id, &attr, sniffer_thread, NULL),
-            "Priority boosting requires real time thread support")  &&
-        TEST_0(pthread_attr_destroy(&attr));
+            TEST_PTHREAD(pthread_attr_setinheritsched(
+                &attr, PTHREAD_EXPLICIT_SCHED))  ?:
+            TEST_PTHREAD(pthread_attr_setschedpolicy(&attr, SCHED_FIFO))  ?:
+            TEST_PTHREAD(pthread_attr_setschedparam(
+                &attr, &(struct sched_param) { .sched_priority = 1 })))  ?:
+        TEST_PTHREAD_(pthread_create(&sniffer_id, &attr, sniffer_thread, NULL),
+            "Priority boosting requires real time thread support")  ?:
+        TEST_PTHREAD(pthread_attr_destroy(&attr));
 }
 
 void terminate_sniffer(void)
 {
     log_message("Waiting for sniffer...");
     pthread_cancel(sniffer_id);     // Ignore complaint if already halted
-    ASSERT_0(pthread_join(sniffer_id, NULL));
+    ASSERT_PTHREAD(pthread_join(sniffer_id, NULL));
     log_message("done");
 }

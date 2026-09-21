@@ -86,18 +86,18 @@ struct region
 };
 
 /* Maps matlab file into memory, returning the mapped memory region. */
-bool map_matlab_file(int file, struct region *region);
+error__t map_matlab_file(int file, struct region *region);
 /* Checks if the given region has been consumed. */
-bool __pure nonempty_region(const struct region *region);
+bool __attribute__((pure)) nonempty_region(const struct region *region);
 /* Reads a matlab data element from a region. */
-bool read_data_element(struct region *region, struct region *result, int *type);
+error__t read_data_element(struct region *region, struct region *result, int *type);
 
 /* This structure contains all the information about an miMATRIX element. */
 struct matlab_matrix
 {
     bool complex_data;      // Set if imag is populated with imaginary data
     bool logical_data;      // Set if the data is boolean
-    int data_type, data_class;  // Type of stored data and target class
+    int data_type, data_class; // Type of stored data and target class
     unsigned int dim_count; // Number of dimensions
     uint32_t *dims;         // Array of dimensions
     const char *name;       // Name of this data array (not null terminated)
@@ -108,15 +108,15 @@ struct matlab_matrix
 
 /* When called on a data element of type miMATRIX populates the matlab_matrix
  * structure accordingly. */
-bool read_matlab_matrix(
+error__t read_matlab_matrix(
     const struct region *region, struct matlab_matrix *matrix);
 /* Searches for an miMATRIX element with the given name. */
-bool find_matrix_by_name(
+error__t find_matrix_by_name(
     const struct region *region, const char *name,
     bool *found, struct matlab_matrix *result);
 
 
-unsigned int __const_ count_data_bits(unsigned int mask);
+unsigned int __attribute__((const)) count_data_bits(unsigned int mask);
 unsigned int compute_mask_ids(
     uint16_t *array, struct filter_mask *mask, unsigned int max_bit_count);
 
@@ -129,4 +129,4 @@ unsigned int compute_mask_ids(
 /* Converts a timestamp in FA sniffer format (microseconds in Unix epoch) to a
  * timestamp in matlab format (double days in Matlab epoch).  As matlab times
  * are normally in local time the local time offset is also passed. */
-double __pure matlab_timestamp(uint64_t timestamp, time_t local_offset);
+double _pure matlab_timestamp(uint64_t timestamp, time_t local_offset);

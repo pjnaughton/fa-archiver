@@ -40,6 +40,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 
+#include "common.h"
 #include "error.h"
 
 #include "fa_sniffer.h"
@@ -72,7 +73,7 @@ static struct iovec iovec[BUFFER_COUNT];
 
 /* In preparation for using recvmmsg we need to prepare a mmsghdr array together
  * with the associated buffers. */
-static bool prepare_gigabit_buffers(void)
+static void prepare_gigabit_buffers(void)
 {
     for (int i = 0; i < BUFFER_COUNT; i ++)
     {
@@ -87,7 +88,6 @@ static bool prepare_gigabit_buffers(void)
             .iov_len = sizeof(payload_buffer[i]),
         };
     }
-    return true;
 }
 
 
@@ -123,39 +123,42 @@ static void decode_frames(
 }
 
 
-static bool read_gigabit_block(
+static error__t read_gigabit_block(
     struct fa_row block[], size_t block_size, uint64_t *timestamp)
 {
-    bool ok = true;
+    error__t error = ERROR_OK;
     unsigned int frames = (unsigned int) (block_size / fa_frame_size);
-    while (ok  &&  frames > 0)
+    while (!error  &&  frames > 0)
     {
         unsigned int to_read = frames <= BUFFER_COUNT ? frames : BUFFER_COUNT;
         struct timespec timeout = {
             .tv_sec = TIMEOUT_SECS,
             .tv_nsec = TIMEOUT_NSECS,
         };
-        int frames_rx = recvmmsg(gigabit_socket, mmsghdr, to_read, 0, &timeout);
+        int frames_rx = 0;
+        error = TEST_IO(frames_rx =
+                    recvmmsg(gigabit_socket, mmsghdr, to_read, 0, &timeout));
         *timestamp = get_timestamp();
 
-        if (frames_rx > 0)
+        if (!error)
         {
             decode_frames(mmsghdr, frames_rx, block);
             frames -= (unsigned int) frames_rx;
             block = (void *) block + (size_t) frames_rx * fa_frame_size;
         }
-        else if (frames_rx == -1  &&  errno == EAGAIN)
-            /* Fail silently on timeout. */
-            ok = false;
         else
-            /* Log unexpected error. */
-            ok = TEST_IO(-1);
+            if (errno == EAGAIN)
+            {
+                /*  Fail silently on timeout. */
+                error_discard(error);
+                error = FAIL();
+            }
     }
-    return ok;
+    return error;
 }
 
 
-static bool open_gigabit_socket(void)
+static error__t open_gigabit_socket(void)
 {
     struct sockaddr_in skaddr = {
         .sin_family = AF_INET,
@@ -167,31 +170,31 @@ static bool open_gigabit_socket(void)
         .tv_usec = TIMEOUT_USECS,
     };
     return
-        TEST_IO(gigabit_socket = socket(PF_INET, SOCK_DGRAM, 0))  &&
+        TEST_IO(gigabit_socket = socket(PF_INET, SOCK_DGRAM, 0))  ?:
         TEST_IO(setsockopt(
             gigabit_socket, SOL_SOCKET, SO_RCVTIMEO,
-            &rx_timeout, sizeof(rx_timeout)))  &&
+            &rx_timeout, sizeof(rx_timeout)))  ?:
         TEST_IO(bind(
             gigabit_socket, (struct sockaddr *) &skaddr, sizeof(skaddr)));
 }
 
 
-static bool reset_gigabit(void)
+static error__t reset_gigabit(void)
 {
     return
-        TEST_IO(close(gigabit_socket))  &&         // Close the connection
+        TEST_IO(close(gigabit_socket))  ?:
         open_gigabit_socket();
 }
 
 
-static bool read_gigabit_status(struct fa_status *status)
+static error__t read_gigabit_status(struct fa_status *status)
 {
     errno = 0;
     return FAIL_("Read status not suppported for gigabit");
 }
 
 
-static bool interrupt_gigabit(void)
+static error__t interrupt_gigabit(void)
 {
     errno = 0;
     return FAIL_("Interrupt not suppported for gigabit");
@@ -206,17 +209,20 @@ static const struct sniffer_context sniffer_gigabit = {
 };
 
 
-const struct sniffer_context *initialise_gigabit(
-    unsigned int fa_entry_count, int port)
+error__t initialise_gigabit(
+    unsigned int fa_entry_count, int port, const struct sniffer_context **context)
 {
     fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
     gigabit_port = (uint16_t) port;
 
     log_message("Data capturing from port %d", gigabit_port);
-    bool ok =
+    error__t error =
         TEST_OK_(fa_entry_count >= LIBERAS_PER_DATAGRAM,
-            "FA capture count too small")  &&
-        prepare_gigabit_buffers()  &&
+            "FA capture count too small")  ?:
+        DO(prepare_gigabit_buffers())  ?:
         open_gigabit_socket();
-    return ok ? &sniffer_gigabit : NULL;
+
+    if (!error)
+        *context = &sniffer_gigabit;
+    return error;
 }

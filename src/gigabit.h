@@ -29,5 +29,5 @@
  */
 
 /* Sniffer interface for gigabit ethernet. */
-const struct sniffer_context *initialise_gigabit(
-    unsigned int fa_entry_count, int port);
+error__t initialise_gigabit(
+    unsigned int fa_entry_count, int port, const struct sniffer_context** context);

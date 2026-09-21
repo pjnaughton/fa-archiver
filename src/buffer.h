@@ -54,19 +54,19 @@ struct buffer;
 struct reader_state;
 
 /* All buffered times are represented in microseconds in the Unix epoch. */
-uint64_t __pure ts_to_microseconds(const struct timespec *ts);
+uint64_t _pure ts_to_microseconds(const struct timespec *ts);
 /* Helper routine for getting current timestamp. */
 uint64_t get_timestamp(void);
 
 
 /* Prepares central memory buffer. */
-bool create_buffer(
+error__t create_buffer(
     struct buffer **buffer, size_t block_size, size_t block_count);
 
 /* Interrogates buffer block size. */
-size_t __pure buffer_block_size(struct buffer *buffer);
+size_t _pure buffer_block_size(struct buffer *buffer);
 /* Similar helper routine when we only have a reader in our hands. */
-size_t __pure reader_block_size(struct reader_state *reader);
+size_t _pure reader_block_size(struct reader_state *reader);
 
 /* Reserves the next slot in the buffer for writing. An entire contiguous
  * block of block_size bytes is guaranteed to be returned, and
@@ -94,7 +94,7 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp);
  * overwritten while locked due to reader underrun; however, if the reader was
  * opened with reserved_reader set this is guaranteed not to happen.  Only
  * call if non-NULL value returned by get_read_block(). */
-bool release_read_block(struct reader_state *reader);
+error__t release_read_block(struct reader_state *reader);
 /* Interrupts the reader, interruping any waits in release_read_block() and
  * forcing further calls to get_read_block() to immediately return NULL. */
 void interrupt_reader(struct reader_state *reader);

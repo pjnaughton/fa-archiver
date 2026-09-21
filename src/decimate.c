@@ -36,6 +36,7 @@
 #include <pthread.h>
 #include <math.h>
 
+#include "common.h"
 #include "error.h"
 #include "buffer.h"
 #include "fa_sniffer.h"
@@ -118,7 +119,7 @@ static unsigned int group_delay;
 
 
 /* Called after successful parsing of the configuration file. */
-static bool initialise_configuration(void)
+static error__t initialise_configuration(void)
 {
     /* Accumulate the CIC order from the orders of all the combs. */
     cic_order = 0;
@@ -126,13 +127,13 @@ static bool initialise_configuration(void)
         cic_order += comb_orders.data[i];
 
     /* Some sanity checking on parameters. */
-    bool ok =
-        TEST_OK_(decimation_factor > 1, "Invalid decimation factor")  &&
-        TEST_OK_(cic_order > 0, "No CIC stages given")  &&
-        TEST_OK_(compensation_filter.count > 0, "Empty compensation filter")  &&
+    error__t error =
+        TEST_OK_(decimation_factor > 1, "Invalid decimation factor")  ?:
+        TEST_OK_(cic_order > 0, "No CIC stages given")  ?:
+        TEST_OK_(compensation_filter.count > 0, "Empty compensation filter")  ?:
         TEST_OK_(filter_decimation > 0, "Invalid filter decimation");
-    if (!ok)
-        return false;
+    if (error)
+        return error;
 
     /* One accumulator for each stage. */
     cic_accumulators = calloc(cic_order, sizeof_row_int64);
@@ -162,7 +163,11 @@ static bool initialise_configuration(void)
     filter_scaling = 1 / filter_scaling;
     group_delay = filter_length / 2;
 
-    return true;
+    return
+        TEST_OK(cic_accumulators)  ?:
+        TEST_OK(comb_histories)  ?:
+        TEST_OK(comb_history_index)  ?:
+        TEST_OK(filter_buffer);
 }
 
 
@@ -391,7 +396,7 @@ unsigned int get_decimation_factor(void)
 }
 
 
-bool initialise_decimation(
+error__t initialise_decimation(
     const char *config_file, struct buffer *fa_buffer, struct buffer **buffer,
     unsigned int _fa_entry_count, unsigned int _events_fa_id)
 {
@@ -402,29 +407,29 @@ bool initialise_decimation(
 
     return
         config_parse_file(
-            config_file, config_table, ARRAY_SIZE(config_table))  &&
-        initialise_configuration()  &&
-        DO_(reader = open_reader(fa_buffer, false))  &&
+            config_file, config_table, ARRAY_SIZE(config_table))  ?:
+        initialise_configuration()  ?:
+        TEST_OK(reader = open_reader(fa_buffer, false))  ?:
         create_buffer(&decimation_buffer,
             output_sample_count * fa_entry_count * FA_ENTRY_SIZE,
-            output_block_count)  &&
-        DO_(*buffer = decimation_buffer);
+            output_block_count)  ?:
+        TEST_OK(*buffer = decimation_buffer);
 }
 
 
-bool start_decimation(void)
+error__t start_decimation(void)
 {
     running = true;
-    return TEST_0(pthread_create(&decimate_id, NULL, decimation_thread, NULL));
+    return TEST_PTHREAD(pthread_create(&decimate_id, NULL, decimation_thread, NULL));
 }
 
 
 void terminate_decimation(void)
 {
     log_message("Closing decimation");
-    ASSERT_0(pthread_cancel(decimate_id));
+    ASSERT_PTHREAD(pthread_cancel(decimate_id));
     running = false;
     interrupt_reader(reader);
-    ASSERT_0(pthread_join(decimate_id, NULL));
+    ASSERT_PTHREAD(pthread_join(decimate_id, NULL));
     close_reader(reader);
 }
