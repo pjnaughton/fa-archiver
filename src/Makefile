@@ -52,21 +52,22 @@ CFLAGS += $(shell getconf LFS_CFLAGS)
 CFLAGS += $(CFLAGS_$(CC_NAME))
 CFLAGS += $(CFLAGS_$(CC_NAME)-$(CC_VERSION))
 
+C-UTILS = /scratch/ygn40972/work/yl/c-utils
 
 CPPFLAGS += -I$(DEVICE_DIR)
+CPPFLAGS += -I$(C-UTILS)/include
 CPPFLAGS += -D_GNU_SOURCE
 CPPFLAGS += -D_FORTIFY_SOURCE=2
 
 CPPFLAGS += -DLIBERA_GROUPING=$(LIBERA_GROUPING)
 
 LDLIBS += -lpthread -lrt -lm
+LDLIBS += -lc-utils
 
+LDFLAGS += -L$(C-UTILS)/lib/linux-x86_64
 
 BUILD = archiver prepare capture testgig
 
-COMMON_SRCS += error.c              # Core error handling framework
-COMMON_SRCS += locking.c            # Simple abstraction of pthread locking
-COMMON_SRCS += parse.c              # Parsing support
 COMMON_SRCS += mask.c               # BPM capture mask support
 
 # FA sniffer archiver
@@ -102,12 +103,12 @@ default: $(BUILD_NAMES) check_alignment
 
 define expand_build
 $(PROGRAM_PREFIX)$(target): $(COMMON_SRCS:.c=.o) $($(target)_SRCS:.c=.o)
-	$$(LINK.o) $$^ $$(LOADLIBES) $$(LDLIBS) -o $$@
+	$$(LINK.o) $$^ $$(LOADLIBES) $$(LDFLAGS) $$(LDLIBS) -o $$@
 endef
 $(foreach target,$(BUILD),$(eval $(expand_build)))
 
 %.d: %.c
-	set -o pipefail && $(CC) -M $(CPPFLAGS) $(CFLAGS) $< | \
+	set -o pipefail && $(CC) -M $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(LDLIBS) $< | \
             sed '1s/:/ $@:/' >$@
 include $(patsubst %.c,%.d,$(foreach target,$(BUILD),$($(target)_SRCS)))
 
