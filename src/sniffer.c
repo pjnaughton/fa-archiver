@@ -118,7 +118,7 @@ bool get_sniffer_status(struct fa_status *status)
     return sniffer_context->status(status);
 }
 
-bool interrupt_sniffer(void)
+error__t interrupt_sniffer(void)
 {
     return sniffer_context->interrupt();
 }

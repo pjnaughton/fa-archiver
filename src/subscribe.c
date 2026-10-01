@@ -36,11 +36,14 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include "common.h"
 #include "error.h"
+#include "buffered_file.h"
+#include "parse.h"
+
 #include "fa_sniffer.h"
 #include "mask.h"
 #include "buffer.h"
-#include "parse.h"
 #include "socket_server.h"
 #include "reader.h"
 #include "disk.h"
@@ -77,7 +80,7 @@ struct subscribe_parse {
 };
 
 
-static bool parse_options(const char **string, struct subscribe_parse *parse)
+static error__t parse_options(const char **string, struct subscribe_parse *parse)
 {
     parse->send_timestamp =
         read_char(string, 'T') ?    //        "TE"          "T"             ""
@@ -105,21 +108,21 @@ static bool parse_options(const char **string, struct subscribe_parse *parse)
  *
  * If TZ is specified then the timestamp is sent first before T0.
  * If TEZ is specified then T0 is sent with each timestamp. */
-static bool parse_subscription(
+static error__t parse_subscription(
     const char **string, unsigned int fa_entry_count,
     struct subscribe_parse *parse)
 {
     return
-        parse_char(string, 'S')  &&
-        parse_mask(string, fa_entry_count, &parse->mask)  &&
+        parse_char(string, 'S')  ?:
+        parse_mask(string, fa_entry_count, &parse->mask)  ?:
         parse_options(string, parse);
 }
 
 
 /* Sends header according to selected options.  The transmitted data optionally
  * begins with the timestamp and T0 values, in that order, if requested. */
-static bool send_header(
-    int scon, struct subscribe_parse *parse,
+static error__t send_header(
+    struct buffered_file *file, struct subscribe_parse *parse,
     size_t block_size, uint64_t timestamp, const uint32_t *id0)
 {
     if (parse->send_timestamp == SEND_EXTENDED)
@@ -127,19 +130,19 @@ static bool send_header(
         struct extended_timestamp_header header = {
             .block_size = (uint32_t) block_size,
             .offset = 0 };
-        return TEST_write(scon, &header, sizeof(header));
+        return TEST_OK(bf_write_block(file, &header, sizeof(header)));
     }
     else
         return
-            IF_(parse->send_timestamp == SEND_BASIC,
-                TEST_write(scon, &timestamp, sizeof(uint64_t)))  &&
-            IF_(parse->want_t0,
-                TEST_write(scon, id0, sizeof(uint32_t)));
+            IF(parse->send_timestamp == SEND_BASIC,
+                TEST_OK(bf_write_block(file, &timestamp, sizeof(uint64_t))))  ?:
+            IF(parse->want_t0,
+                TEST_OK(bf_write_block(file, id0, sizeof(uint32_t))));
 }
 
 
-static bool send_extended_timestamp(
-    int scon, bool want_t0, bool decimated,
+static error__t send_extended_timestamp(
+    struct buffered_file *file, bool want_t0, bool decimated,
     size_t block_size, uint64_t timestamp, uint32_t id0)
 {
     const struct disk_header *header = get_header();
@@ -158,16 +161,16 @@ static bool send_extended_timestamp(
             .timestamp = timestamp,
             .duration = duration,
             .id_zero = id0 };
-        return TEST_write_(
-            scon, &extended_timestamp, sizeof(extended_timestamp), TS_ERROR);
+        return TEST_OK_(bf_write_block(
+            file, &extended_timestamp, sizeof(extended_timestamp)), TS_ERROR);
     }
     else
     {
         struct extended_timestamp extended_timestamp = {
             .timestamp = timestamp,
             .duration = duration };
-        return TEST_write_(
-            scon, &extended_timestamp, sizeof(extended_timestamp), TS_ERROR);
+        return TEST_OK_(bf_write_block(
+            file, &extended_timestamp, sizeof(extended_timestamp)), TS_ERROR);
     }
 }
 
@@ -213,8 +216,8 @@ static void copy_frames(
 
 /* Sends data for subscription until something fails, typically either the data
  * source is interrupted or the client disconnects. */
-static bool send_subscription(
-    int scon, struct reader_state *reader,
+static error__t send_subscription(
+    struct buffered_file *file, char *client_name, struct reader_state *reader,
     struct subscribe_parse *parse, unsigned int fa_entry_count,
     const void *block, uint64_t timestamp)
 {
@@ -223,48 +226,52 @@ static bool send_subscription(
     unsigned int id_count = count_mask_bits(&parse->mask, fa_entry_count);
     size_t buffer_size = block_size * FA_ENTRY_SIZE * id_count;
 
-    bool ok =
-        send_header(scon, parse, block_size, timestamp, block)  &&
-        IF_(parse->uncork, set_socket_cork(scon, false));
+    error__t error =
+        send_header(file, parse, block_size, timestamp, block)  ?:
+        IF(parse->uncork, set_socket_cork(client_name, false));
 
-    while (ok)
+    while (!error)
     {
         /* Grab a copy of the data in the buffer. */
         char buffer[buffer_size];
         copy_frames(buffer, block, &parse->mask, fa_entry_count, block_size);
         uint32_t id0 = *(const uint32_t *) block;
 
-        ok =
+        error =
             /* See if the data is clean, or if we've underrun. */
-            TEST_OK_(release_read_block(reader), "Write underrun to client")  &&
+            TEST_OK_(release_read_block(reader),
+                "Write underrun to client")  ?:
             /* Write the data if it's clean. */
-            IF_(parse->send_timestamp == SEND_EXTENDED,
+            IF(parse->send_timestamp == SEND_EXTENDED,
                 send_extended_timestamp(
-                    scon, parse->want_t0, parse->decimated,
-                    block_size, timestamp, id0))  &&
-            TEST_write_(scon, buffer, buffer_size, "Unable to write frame")  &&
+                    file, parse->want_t0, parse->decimated,
+                    block_size, timestamp, id0))  ?:
+            TEST_OK_(bf_write_string(file, buffer, buffer_size),
+                "Unable to write frame")  ?:
             /* Get the next block. */
-            TEST_NULL_(
+            TEST_OK_(
                 block = get_read_block(reader, &timestamp),
                 "Gap in subscribed data");
     }
-    return ok;
+    return error;
 }
 
 
 /* A subscription is a command of the form S<mask> where <mask> is a mask
  * specification as described in mask.h.  The default mask is empty. */
-bool process_subscribe(int scon, const char *client_name, const char *buf)
+error__t process_subscribe(
+    struct buffered_file *file, char *client_name, const char *buf)
 {
     unsigned int fa_entry_count = get_header()->fa_entry_count;
 
-    push_error_handling();
-
     /* Parse the incoming request. */
     struct subscribe_parse parse;
-    if (!DO_PARSE("subscription",
-            parse_subscription, buf, fa_entry_count, &parse))
-        return report_socket_error(scon, client_name, false);
+    error__t error =
+        ERROR_EXTEND(parse_subscription(&buf, fa_entry_count, &parse),
+            "Subscription");
+
+    if (error)
+        return error;
 
     /* See if we can start the subscription, report the final status to the
      * caller. */
@@ -272,17 +279,14 @@ bool process_subscribe(int scon, const char *client_name, const char *buf)
         parse.decimated ? decimated_buffer : fa_block_buffer, false);
     uint64_t timestamp;
     const void *block = get_read_block(reader, &timestamp);
-    bool start_ok = TEST_NULL_(block, "No data currently available");
-    bool ok = report_socket_error(scon, client_name, start_ok);
-
-    /* Send the requested subscription if all is well. */
-    if (start_ok  &&  ok)
-        ok = send_subscription(
-            scon, reader, &parse, fa_entry_count, block, timestamp);
+    error =
+        TEST_OK_(block, "No data currently available")  ?:
+        send_subscription(
+            file, client_name, reader, &parse,
+            fa_entry_count, block, timestamp);
 
     close_reader(reader);
-
-    return ok;
+    return error;
 }
 
 

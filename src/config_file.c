@@ -147,7 +147,7 @@ static error__t do_parse_line(
         parse_whitespace(&string, true)  ?:
         parse_eos(&string);
 
-    error_extend(error,
+    ERROR_EXTEND(error,
             "Error parsing %s, line %d, offset %zd",
                     file_name, line_number, string - line_buffer);
 

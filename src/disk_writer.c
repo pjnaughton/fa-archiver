@@ -44,6 +44,8 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
+
 #include "buffer.h"
 #include "fa_sniffer.h"
 #include "mask.h"

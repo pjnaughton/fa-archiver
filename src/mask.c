@@ -48,6 +48,7 @@
 #include "common.h"
 #include "error.h"
 #include "parse.h"
+#include "buffered_file.h"
 #include "fa_sniffer.h"
 
 #include "mask.h"
@@ -120,27 +121,25 @@ error__t parse_mask(
 
     if (read_char(string, 'R'))
         return parse_raw_mask(string, fa_entry_count, mask);
-    else
-    {
-        error__t error = ERROR_OK;
-        do {
-            unsigned int id;
-            error = parse_id(string, fa_entry_count, &id);
-            if (error)
-            {
-                unsigned int end_id = id;
-                if (read_char(string, '-'))
-                    error =
-                        parse_id(string, fa_entry_count, &end_id)  ?:
-                        TEST_OK_(id <= end_id,
-                            "Range %d-%d is empty", id, end_id);
-                for (unsigned int i = id; !error  &&  i <= end_id; i ++)
-                    set_mask_bit(mask, i);
-            }
-        } while (!error  &&  read_char(string, ','));
 
-        return error;
-    }
+    error__t error = ERROR_OK;
+    do {
+        unsigned int id;
+        error = parse_id(string, fa_entry_count, &id);
+        if (!error)
+        {
+            unsigned int end_id = id;
+            if (read_char(string, '-'))
+                error =
+                    parse_id(string, fa_entry_count, &end_id)  ?:
+                    TEST_OK_(id <= end_id,
+                        "Range %d-%d is empty", id, end_id);
+            for (unsigned int i = id; !error  &&  i <= end_id; i ++)
+                set_mask_bit(mask, i);
+        }
+    } while (!error  &&  read_char(string, ','));
+
+    return error;
 }
 
 
@@ -312,7 +311,7 @@ static error__t load_fa_ids_file(const char *filename)
                  * ignored, all other lines must be a number followed by
                  * optional whitespace followed by an optional description. */
                 IF(line[0] != '\0'  &&  line[0] != '#',
-                    error_extend(parse_fa_id_line(&pLine, seen), "FA ID file"));
+                    ERROR_EXTEND(parse_fa_id_line(&pLine, seen), "FA ID file"));
         }
         fclose(input);
     }
@@ -330,7 +329,8 @@ error__t load_fa_ids(const char *filename, uint32_t fa_entry_count)
 }
 
 
-error__t write_fa_ids(int output, const struct filter_mask *archive_mask)
+error__t write_fa_ids(
+    struct buffered_file *output, const struct filter_mask *archive_mask)
 {
     error__t error = ERROR_OK;
     for (uint32_t id = 0; !error  &&  id < id_list_length; id ++)
@@ -344,12 +344,8 @@ error__t write_fa_ids(int output, const struct filter_mask *archive_mask)
                 TEST_IO(asprintf(&buffer, "%c%u %s %s %s\n",
                     archived ? '*' : ' ', id,
                     entry->x_name ?: "X", entry->y_name ?: "Y",
-                    entry->description ?: ""));
-
-            ssize_t bytes_written;
-            error = TEST_IO(
-                bytes_written = write(output, buffer, strlen(buffer)))  ?:
-                TEST_OK_((size_t) bytes_written > strlen(buffer),
+                    entry->description ?: ""))  ?:
+                TEST_OK_(bf_write_string(output, buffer, strlen(buffer)),
                     "Unable to write response");
             free(buffer);
         }

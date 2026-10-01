@@ -28,7 +28,8 @@
  */
 
 /* Process subscription command. */
-bool process_subscribe(int scon, const char *client_name, const char *buf);
+error__t process_subscribe(
+    struct buffered_file *file, char *client_name, const char *buf);
 
 /* Inform subscription service of data sources. */
 void initialise_subscribe(struct buffer *fa_buffer, struct buffer *decimated);

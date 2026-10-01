@@ -40,12 +40,15 @@
 #include <pthread.h>
 #include <fcntl.h>
 
+#include "common.h"
 #include "error.h"
+#include "buffered_file.h"
+#include "parse.h"
+#include "locking.h"
+
 #include "fa_sniffer.h"
 #include "mask.h"
-#include "parse.h"
 #include "buffer.h"
-#include "locking.h"
 #include "disk.h"
 #include "transform.h"
 #include "disk_writer.h"
@@ -700,57 +703,122 @@ static struct reader dd_reader = {
  */
 
 /* source = "F" | "D" [ "D" ] [ "F" data-mask ] . */
-static bool parse_source(const char **string, struct read_parse *parse)
+static error__t parse_source(const char **string, struct read_parse *parse)
 {
+
     if (read_char(string, 'F'))
     {
         parse->reader = &fa_reader;
-        return true;
+        return ERROR_OK;
     }
-    else if (read_char(string, 'D'))
+
+    if (!read_char(string, 'D'))
+        return FAIL_("Invalid source specification");
+
+    parse->data_mask = 15;      // Default to all fields if no mask
+    if (read_char(string, 'D'))
+        parse->reader = &dd_reader;
+    else
+        parse->reader = &d_reader;
+
+    if (read_char(string, 'F'))
+        return
+            parse_uint(string, &parse->data_mask)  ?:
+            TEST_OK_(0 < parse->data_mask  &&  parse->data_mask <= 15,
+                "Invalid decimated data fields: %x", parse->data_mask);
+    else
+        return ERROR_OK;
+}
+
+
+/* Parses optional number of the form .nnnnnnnnn expressing a fraction of a
+ * second, converts into nanoseconds, allowing up to 9 digits. */
+static error__t parse_nanoseconds(const char **string, long *nsec)
+{
+    error__t error = ERROR_OK;
+    if (read_char(string, '.')  &&  '0' <= **string  &&  **string <= '9')
     {
-        parse->data_mask = 15;      // Default to all fields if no mask
-        if (read_char(string, 'D'))
-            parse->reader = &dd_reader;
-        else
-            parse->reader = &d_reader;
-        if (read_char(string, 'F'))
-            return
-                parse_uint(string, &parse->data_mask)  &&
-                TEST_OK_(0 < parse->data_mask  &&  parse->data_mask <= 15,
-                    "Invalid decimated data fields: %x", parse->data_mask);
-        else
-            return true;
+        /* Annoyingly complicated.  Just want to interpret .nnnnnnnn as an
+         * integer nanoseconds, but want it to behave as if it was a decimal
+         * fraction -- so need to count number of digits parsed and fixup
+         * afterwards! */
+        char *end;
+        *nsec = (long) strtoul(*string, &end, 10);
+        ssize_t digits = end - *string;
+        *string = end;
+        error = TEST_OK_(digits <= 9, "Too many digits for ns");
+        while (!error && digits++ < 9)
+            *nsec *= 10;
     }
     else
-        return FAIL_("Invalid source specification");
+        *nsec = 0;
+    return error;
+}
+
+
+static error__t parse_date_or_time(
+    const char *format, const char *error_message,
+    const char **string, struct tm *tm, long *nsecs)
+{
+    char *end = strptime(*string, format, tm);
+    tm->tm_isdst = -1;              // strptime() doesn't actually set this.
+    return
+        TEST_OK_(end, "%s", error_message)  ?:
+        DO(*string = end)  ?:
+        parse_nanoseconds(string, nsecs);
+}
+
+
+static error__t parse_datetime(const char **string, struct timespec *ts)
+{
+    struct tm tm;
+    return
+        parse_date_or_time(
+            "%Y-%m-%dT%H:%M:%S",
+            "Incomplete date time, should be yyyy-mm-ddThh:mm:ss",
+            string, &tm, &ts->tv_nsec)  ?:
+        TEST_IO_(
+            /* Convert tm into seconds, using the appropriate conversion
+             * function depending on whether UTC has been requested. */
+            ts->tv_sec = (read_char(string, 'Z') ? timegm : mktime)(&tm),
+            "Unable to convert date");
+}
+
+
+static error__t parse_seconds(const char **string, struct timespec *ts)
+{
+    int sec;
+    return
+        parse_int(string, &sec)  &&
+        parse_nanoseconds(string, &ts->tv_nsec)  &&
+        DO_(ts->tv_sec = sec);
 }
 
 
 /* time-or-seconds = "T" date-time | "S" seconds [ "." nanoseconds ] . */
-static bool parse_time_or_seconds(const char **string, uint64_t *microseconds)
+static error__t parse_time_or_seconds(const char **string, uint64_t *microseconds)
 {
     struct timespec ts = { .tv_sec = 0, .tv_nsec = 0 };
-    bool ok;
+    error__t error = ERROR_OK;
     if (read_char(string, 'T'))
-        ok = parse_datetime(string, &ts);
+        error = parse_datetime(string, &ts);
     else if (read_char(string, 'S'))
-        ok = parse_seconds(string, &ts);
+        error = parse_seconds(string, &ts);
     else
-        ok = FAIL_("Expected T or S for timestamp");
+        error = FAIL_("Expected T or S for timestamp");
     *microseconds = ts_to_microseconds(&ts);
-    return ok  &&  TEST_OK_(ts.tv_sec > 0, "Timestamp ridiculously early");
+    return error  ?:  TEST_OK_(ts.tv_sec > 0, "Timestamp ridiculously early");
 }
 
 
 /* end = "N" samples | "E" time-or-seconds . */
-static bool parse_end(const char **string, uint64_t *end, uint64_t *samples)
+static error__t parse_end(const char **string, uint64_t *end, uint64_t *samples)
 {
     *end = 0;
     *samples = 0;
     if (read_char(string, 'N'))
         return
-            parse_uint64(string, samples)  &&
+            parse_uint64(string, samples)  ?:
             TEST_OK_(*samples > 0, "No samples requested");
     else if (read_char(string, 'E'))
         return parse_time_or_seconds(string, end);
@@ -760,7 +828,7 @@ static bool parse_end(const char **string, uint64_t *end, uint64_t *samples)
 
 
 /* options = [ "N" ] [ "A" ] [ "T" [ "E" | "A" ] ] [ "C" ] [ "Z" ] . */
-static bool parse_options(const char **string, struct read_parse *parse)
+static void parse_options(const char **string, struct read_parse *parse)
 {
     parse->send_sample_count = read_char(string, 'N');
     parse->send_all_data     = read_char(string, 'A');
@@ -773,21 +841,20 @@ static bool parse_options(const char **string, struct read_parse *parse)
     parse->send_id0          = read_char(string, 'Z');
     parse->only_contiguous   = read_char(string, 'C');
     parse->check_id0 = parse->only_contiguous && read_char(string, 'Z');
-    return true;
 }
 
 
 /* read-request = "R" source "M" filter-mask start end options . */
-static bool parse_read_request(const char **string, struct read_parse *parse)
+static error__t parse_read_request(const char **string, struct read_parse *parse)
 {
     return
-        parse_char(string, 'R')  &&
-        parse_source(string, parse)  &&
-        parse_char(string, 'M')  &&
-        parse_mask(string, fa_entry_count, &parse->read_mask)  &&
-        parse_time_or_seconds(string, &parse->start)  &&
-        parse_end(string, &parse->end, &parse->samples)  &&
-        parse_options(string, parse);
+        parse_char(string, 'R')  ?:
+        parse_source(string, parse)  ?:
+        parse_char(string, 'M')  ?:
+        parse_mask(string, fa_entry_count, &parse->read_mask)  ?:
+        parse_time_or_seconds(string, &parse->start)  ?:
+        parse_end(string, &parse->end, &parse->samples)  ?:
+        DO(parse_options(string, parse));
 }
 
 
@@ -797,14 +864,16 @@ static bool parse_read_request(const char **string, struct read_parse *parse)
 
 
 /* Convert timestamp into block index. */
-bool process_read(int scon, const char *client_name, const char *buf)
+error__t process_read(
+    struct buffered_file *file, char *client_name, const char *buf)
 {
     struct read_parse parse;
-    push_error_handling();      // Popped by report_socket_error()
-    if (DO_PARSE("read request", parse_read_request, buf, &parse))
-        return read_data(scon, client_name, &parse);
+    error__t error = ERROR_EXTEND(parse_read_request(&buff, &parse),
+        "Read Request");
+    if (error)
+        return error;
     else
-        return report_socket_error(scon, client_name, false);
+        return read_data(client, &parse);
 }
 
 

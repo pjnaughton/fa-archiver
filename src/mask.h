@@ -68,7 +68,7 @@ unsigned int format_raw_mask(
 unsigned int format_mask(
     const struct filter_mask *mask, unsigned int fa_entry_count, char *buffer);
 
-/* Formats mask in canonical form into the given string buffer. An error is 
+/* Formats mask in canonical form into the given string buffer. An error is
  *  returned if the buffer overflows. */
 error__t format_readable_mask(
     const struct filter_mask *mask, unsigned int fa_entry_count,
@@ -80,16 +80,17 @@ error__t format_readable_mask(
  *
  *  mask = id [ "-" id ] [ "," mask ]
  *
- * Prints error message and returns an error the if parsing fails or the mask is 
+ * Prints error message and returns an error the if parsing fails or the mask is
  * empty. */
 error__t parse_mask(
     const char **string, unsigned int fa_entry_count, struct filter_mask *mask);
 
 
 /* Loads table of FA ids from given file.  Can be called with NULL file name, in
- * which case the table is initialised to empty. An error is returned if memory 
+ * which case the table is initialised to empty. An error is returned if memory
  * allocation fails. */
 error__t load_fa_ids(const char *filename, uint32_t fa_entry_count);
 
 /* Sends list of FA ids and descriptions to the given output file. */
-error__t write_fa_ids(int output, const struct filter_mask *archive_mask);
+error__t write_fa_ids(
+    struct buffered_file *output, const struct filter_mask *archive_mask);

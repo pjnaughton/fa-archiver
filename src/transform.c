@@ -27,7 +27,6 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-#include <bits/pthreadtypes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -42,6 +41,7 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
 
 #include "fa_sniffer.h"
 #include "mask.h"

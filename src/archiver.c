@@ -46,6 +46,7 @@
 #include "common.h"
 #include "error.h"
 #include "parse.h"
+#include "buffered_file.h"
 
 #include "buffer.h"
 #include "fa_sniffer.h"
@@ -191,19 +192,19 @@ static error__t process_options(int *argc, char ***argv)
             case 'G':   error = set_sniffer_source(SNIFFER_GIGABIT);   break;
             case 'N':   error = set_sniffer_source(SNIFFER_NONE);      break;
             case 'E':
-                error = error_extend(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
                     "Event code id");
                 break;
             case 'b':
-                error = error_extend(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
                     "buffer blocks");
                 break;
             case 's':
-                error = error_extend(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
                     "Server socket");
                 break;
             case 'S':
-                error = error_extend(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
                     "Input data socket");
                 break;
             default:
