@@ -11,7 +11,9 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include "common.h"
 #include "error.h"
+#include "buffered_file.h"
 #include FIELD_HEADER
 
 
