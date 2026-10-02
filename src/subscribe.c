@@ -33,7 +33,8 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <stddef.h>
-#include <inttypes.h>
+#include <stdint.h>
+#include <time.h>
 #include <string.h>
 
 #include "common.h"

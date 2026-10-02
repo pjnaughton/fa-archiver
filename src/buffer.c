@@ -44,6 +44,8 @@
 #include "error.h"
 #include "locking.h"
 
+#include "parse_time.h"
+
 #include "buffer.h"
 
 
@@ -329,10 +331,6 @@ size_t reader_block_size(struct reader_state *reader)
     return buffer_block_size(reader->buffer);
 }
 
-uint64_t ts_to_microseconds(const struct timespec *ts)
-{
-    return 1000000 * (uint64_t) ts->tv_sec + (uint64_t) ts->tv_nsec / 1000;
-}
 
 uint64_t get_timestamp(void)
 {

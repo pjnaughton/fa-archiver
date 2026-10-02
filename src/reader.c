@@ -55,6 +55,7 @@
 #include "socket_server.h"
 #include "list.h"
 #include "pool.h"
+#include "parse_time.h"
 
 #include "reader.h"
 
@@ -738,85 +739,6 @@ static error__t parse_source(const char **string, struct read_parse *parse)
         return ERROR_OK;
 }
 
-
-/* Parses optional number of the form .nnnnnnnnn expressing a fraction of a
- * second, converts into nanoseconds, allowing up to 9 digits. */
-static error__t parse_nanoseconds(const char **string, long *nsec)
-{
-    error__t error = ERROR_OK;
-    if (read_char(string, '.')  &&  '0' <= **string  &&  **string <= '9')
-    {
-        /* Annoyingly complicated.  Just want to interpret .nnnnnnnn as an
-         * integer nanoseconds, but want it to behave as if it was a decimal
-         * fraction -- so need to count number of digits parsed and fixup
-         * afterwards! */
-        char *end;
-        *nsec = (long) strtoul(*string, &end, 10);
-        ssize_t digits = end - *string;
-        *string = end;
-        error = TEST_OK_(digits <= 9, "Too many digits for ns");
-        while (!error && digits++ < 9)
-            *nsec *= 10;
-    }
-    else
-        *nsec = 0;
-    return error;
-}
-
-
-static error__t parse_date_or_time(
-    const char *format, const char *error_message,
-    const char **string, struct tm *tm, long *nsecs)
-{
-    char *end = strptime(*string, format, tm);
-    tm->tm_isdst = -1;              // strptime() doesn't actually set this.
-    return
-        TEST_OK_(end, "%s", error_message)  ?:
-        DO(*string = end)  ?:
-        parse_nanoseconds(string, nsecs);
-}
-
-
-static error__t parse_datetime(const char **string, struct timespec *ts)
-{
-    struct tm tm;
-    return
-        parse_date_or_time(
-            "%Y-%m-%dT%H:%M:%S",
-            "Incomplete date time, should be yyyy-mm-ddThh:mm:ss",
-            string, &tm, &ts->tv_nsec)  ?:
-        TEST_IO_(
-            /* Convert tm into seconds, using the appropriate conversion
-             * function depending on whether UTC has been requested. */
-            ts->tv_sec = (read_char(string, 'Z') ? timegm : mktime)(&tm),
-            "Unable to convert date");
-}
-
-
-static error__t parse_seconds(const char **string, struct timespec *ts)
-{
-    int sec;
-    return
-        parse_int(string, &sec)  ?:
-        parse_nanoseconds(string, &ts->tv_nsec)  ?:
-        DO(ts->tv_sec = sec);
-}
-
-
-/* time-or-seconds = "T" date-time | "S" seconds [ "." nanoseconds ] . */
-static error__t parse_time_or_seconds(const char **string, uint64_t *microseconds)
-{
-    struct timespec ts = { .tv_sec = 0, .tv_nsec = 0 };
-    error__t error = ERROR_OK;
-    if (read_char(string, 'T'))
-        error = parse_datetime(string, &ts);
-    else if (read_char(string, 'S'))
-        error = parse_seconds(string, &ts);
-    else
-        error = FAIL_("Expected T or S for timestamp");
-    *microseconds = ts_to_microseconds(&ts);
-    return error  ?:  TEST_OK_(ts.tv_sec > 0, "Timestamp ridiculously early");
-}
 
 
 /* end = "N" samples | "E" time-or-seconds . */

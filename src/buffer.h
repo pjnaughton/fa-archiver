@@ -53,8 +53,6 @@ struct buffer;
 /* A single reader connected to a buffer. */
 struct reader_state;
 
-/* All buffered times are represented in microseconds in the Unix epoch. */
-uint64_t _pure ts_to_microseconds(const struct timespec *ts);
 /* Helper routine for getting current timestamp. */
 uint64_t get_timestamp(void);
 

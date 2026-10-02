@@ -13,8 +13,10 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 
+#include "common.h"
 #include "error.h"
 #include "parse.h"
+
 #include "libera-grouping.h"
 
 
@@ -46,12 +48,12 @@ static bool deadline_reached(
 }
 
 
-static bool wait_for_deadline(const struct timespec *deadline)
+static error__t wait_for_deadline(const struct timespec *deadline)
 {
     struct timespec now;
     return
-        TEST_IO(clock_gettime(CLOCK_MONOTONIC, &now))  &&
-        IF_(!deadline_reached(&now, deadline),
+        TEST_IO(clock_gettime(CLOCK_MONOTONIC, &now))  ?:
+        IF(!deadline_reached(&now, deadline),
             TEST_IO(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME,
                 deadline, NULL)));
 }
@@ -74,7 +76,7 @@ static void prepare_payload(
         };
 }
 
-static bool send_payload(
+static error__t send_payload(
     int sock, const struct libera_payload payload[],
     unsigned int bpm_count, const struct timespec *deadline)
 {
@@ -84,34 +86,34 @@ static bool send_payload(
         .sin_port = htons(2048),
     };
     return
-        wait_for_deadline(deadline)  &&
+        wait_for_deadline(deadline)  ?:
         TEST_IO(sendto(sock, payload, bpm_count * LIBERA_BLOCK_SIZE, 0,
             (struct sockaddr_in *) &skaddr, sizeof(skaddr)));
 }
 
 
-static bool send_sequence(
+static error__t send_sequence(
     int sock, unsigned int bpm_count, unsigned int message_count)
 {
     struct timespec deadline;
-    bool ok = TEST_IO(clock_gettime(CLOCK_MONOTONIC, &deadline));
+    error__t error = TEST_IO(clock_gettime(CLOCK_MONOTONIC, &deadline));
     for (unsigned int i = 0;
-         ok && (message_count == 0 || i < message_count); i ++)
+         !error && (message_count == 0 || i < message_count); i ++)
     {
         struct libera_payload payload[LIBERAS_PER_DATAGRAM];
         prepare_payload(payload, bpm_count, i);
         advance_deadline(&deadline);
-        ok = send_payload(sock, payload, bpm_count, &deadline);
+        error = send_payload(sock, payload, bpm_count, &deadline);
     }
-    return ok;
+    return error;
 }
 
 
-static bool send_message(unsigned int bpm_count, unsigned int message_count)
+static error__t send_message(unsigned int bpm_count, unsigned int message_count)
 {
     int sock;
     return
-        TEST_IO(sock = socket(PF_INET, SOCK_DGRAM, 0))  &&
+        TEST_IO(sock = socket(PF_INET, SOCK_DGRAM, 0))  ?:
         send_sequence(sock, bpm_count, message_count);
 }
 
@@ -122,16 +124,18 @@ struct args {
 };
 
 
-static bool parse_args(int argc, char *argv[], struct args *args)
+static error__t parse_args(int argc, char *argv[], struct args *args)
 {
     return
-        TEST_OK_(argc > 1, "Must specify number of bpms in message")  &&
-        DO_PARSE("bpm count", parse_uint, argv[1], &args->bpm_count)  &&
+        TEST_OK_(argc > 1, "Must specify number of bpms in message")  ?:
+        ERROR_EXTEND(PARSE_ARG(parse_uint, argv[1], &args->bpm_count),
+            "BPM count")  ?:
         TEST_OK_(
             0 < args->bpm_count  &&  args->bpm_count <= LIBERAS_PER_DATAGRAM,
-            "Invalid number of bpms")  &&
-        IF_(argc > 2,
-            DO_PARSE("count", parse_uint, argv[2], &args->message_count));
+            "Invalid number of bpms")  ?:
+        IF(argc > 2,
+            ERROR_EXTEND(PARSE_ARG(parse_uint, argv[2], &args->message_count),
+                "Message count"));
 }
 
 
@@ -140,8 +144,8 @@ int main(int argc, char *argv[])
     COMPILE_ASSERT(LIBERA_BLOCK_SIZE == 16);
 
     struct args args = {};
-    bool ok =
-        parse_args(argc, argv, &args)  &&
+    error__t error =
+        parse_args(argc, argv, &args)  ?:
         send_message(args.bpm_count, args.message_count);
-    return ok ? 0 : 1;
+    return error_report(error) ? 1 : 0;
 }

@@ -68,7 +68,7 @@ void place_matlab_vector(
     struct matlab_buffer *buffer, const char *name, int data_type,
     void *data, unsigned int vector_length);
 
-bool write_matlab_buffer(FILE *output, struct matlab_buffer *buffer);
+error__t write_matlab_buffer(FILE *output, struct matlab_buffer *buffer);
 
 
 /* Functions for reading matlab files. */

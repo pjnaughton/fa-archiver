@@ -118,7 +118,7 @@ static void write_buffer_uint32(struct matlab_buffer *buffer, uint32_t value)
 }
 
 
-bool write_matlab_buffer(FILE *output, struct matlab_buffer *buffer)
+error__t write_matlab_buffer(FILE *output, struct matlab_buffer *buffer)
 {
     return TEST_OK(fwrite(buffer->buffer, buffer->size, 1, output) == 1);
 }
