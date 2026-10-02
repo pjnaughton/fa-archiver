@@ -80,7 +80,7 @@ static uint32_t uint_log2(uint32_t value)
 }
 
 
-bool initialise_header(
+error__t initialise_header(
     struct disk_header *header,
     struct filter_mask *archive_mask,
     uint64_t file_size,
@@ -166,11 +166,11 @@ bool initialise_header(
 
     errno = 0;      // Suppresses invalid errno report from TEST_OK_ failures
     return
-        test_power_of_2(first_decimation, "First decimation")  &&
-        test_power_of_2(second_decimation, "Second decimation")  &&
-        test_power_of_2(major_sample_count, "Major sample count")  &&
+        test_power_of_2(first_decimation, "First decimation")  ?:
+        test_power_of_2(second_decimation, "Second decimation")  ?:
+        test_power_of_2(major_sample_count, "Major sample count")  ?:
         TEST_OK_(major_sample_count >= first_decimation * second_decimation,
-            "Major sample count must be no smaller than decimation count")  &&
+            "Major sample count must be no smaller than decimation count")  ?:
         validate_header(header, file_size);
 }
 

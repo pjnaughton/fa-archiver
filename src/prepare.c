@@ -43,11 +43,14 @@
 #include <time.h>
 #include <limits.h>
 
+#include "common.h"
 #include "error.h"
+#include "parse.h"
+#include "buffered_file.h"
+
 #include "fa_sniffer.h"
 #include "mask.h"
 #include "disk.h"
-#include "parse.h"
 
 
 
@@ -60,8 +63,6 @@
 /*****************************************************************************/
 /*                               Option Parsing                              */
 /*****************************************************************************/
-
-static char *argv0;
 
 static const char *file_name;
 static bool file_size_given = false;
@@ -88,7 +89,7 @@ static bool do_lock = true;
 static bool convert_timestamps = false;
 
 
-static void usage(void)
+static void usage(const char *argv0)
 {
     printf(
 "Usage: %s [<options>] <capture-mask> <file-name>\n"
@@ -134,74 +135,126 @@ static void usage(void)
         sample_frequency, timestamp_iir);
 }
 
+/* ************************************************************************* */
+/* Parsing wrappers */
 
-static bool process_opts(int *argc, char ***argv)
+#define PARSE_NUMBER(name, type)                                        \
+    static error__t parse_##name##_(const char *string, type *result)   \
+    {                                                                   \
+        return                                                          \
+            parse_##name(&string, result);                            \
+    }
+
+PARSE_NUMBER(uint, unsigned int)
+PARSE_NUMBER(uint32, uint32_t)
+PARSE_NUMBER(double, double)
+
+static error__t parse_size32(const char *string, uint32_t *result)
 {
-    argv0 = (*argv)[0];
-    bool ok = true;
-    while (ok)
+    error__t error = parse_uint32(&string, result);
+    if (!error)
+        switch (*string)
+        {
+            case 'K':   *result <<= 10;  string++;  break;
+            case 'M':   *result <<= 20;  string++;  break;
+        }
+    return error;
+}
+
+static error__t parse_size64(const char *string, uint64_t *result)
+{
+    error__t error = parse_uint64(&string, result);
+    if (!error)
+        switch (*string)
+        {
+            case 'K':   *result <<= 10;  string++;  break;
+            case 'M':   *result <<= 20;  string++;  break;
+            case 'G':   *result <<= 30;  string++;  break;
+            case 'T':   *result <<= 40;  string++;  break;
+        }
+    return error;
+}
+
+static error__t parse_mask_(
+    const char *string, unsigned int _fa_entry_count, struct filter_mask *mask)
+{
+    return
+        parse_mask(&string, _fa_entry_count, mask);
+}
+
+/* ************************************************************************* */
+
+static error__t process_opts(int *argc, char *const *argv[])
+{
+    const char* argv0 = *argv[0];
+    error__t error = ERROR_OK;
+    while (!error)
     {
         switch (getopt(*argc, *argv, "+hs:N:I:M:d:D:f:T:nq"))
         {
-            case 'h':
-                usage();
-                exit(0);
+            case 'h':  usage(argv0); exit(0);
             case 's':
-                ok = DO_PARSE("file size", parse_size64, optarg, &file_size);
+                error = ERROR_EXTEND(
+                    parse_size64(optarg, &file_size),"file size");
                 file_size_given = true;
                 break;
             case 'N':
-                ok = DO_PARSE("FA entry count",
-                    parse_uint32, optarg, &fa_entry_count);
+                error = ERROR_EXTEND(
+                    parse_uint32_(optarg, &fa_entry_count),"FA entry count");
                 break;
             case 'I':
-                ok = DO_PARSE("input block size",
-                    parse_size32, optarg, &input_block_size);
+                error = ERROR_EXTEND(
+                    parse_size32(optarg, &input_block_size),"input block size");
                 break;
             case 'M':
-                ok = DO_PARSE("major sample count",
-                    parse_uint32, optarg, &major_sample_count);
+                error = ERROR_EXTEND(
+                    parse_uint32_(optarg, &major_sample_count),
+                    "major sample count");
                 break;
             case 'd':
-                ok = DO_PARSE("first decimation",
-                    parse_size32, optarg, &first_decimation);
+                error = ERROR_EXTEND(
+                    parse_size32(optarg, &first_decimation),
+                    "first decimation");
                 break;
             case 'D':
-                ok = DO_PARSE("second decimation",
-                    parse_size32, optarg, &second_decimation);
+                error = ERROR_EXTEND(
+                    parse_size32(optarg, &second_decimation),
+                    "second decimation");
                 break;
             case 'f':
-                ok = DO_PARSE("sample frequency",
-                    parse_double, optarg, &sample_frequency);
+                error = ERROR_EXTEND(
+                     parse_double_(optarg, &sample_frequency),
+                     "sample frequency");
                 break;
             case 'T':
-                ok = DO_PARSE("timestamp IIR",
-                    parse_double, optarg, &timestamp_iir);
+                error = ERROR_EXTEND(
+                     parse_double_(optarg, &timestamp_iir),"timestamp IIR");
                 break;
             case 'n':   dry_run = true;                             break;
             case 'q':   quiet_allocate = true;                      break;
             case '?':
             default:
-                fprintf(stderr, "Try `%s -h` for usage\n", argv0);
-                return false;
+                error = FAIL_("Try `%s -h` for usage\n", argv0);
+                break;
             case -1:
                 *argc -= optind;
                 *argv += optind;
-                return true;
+                return ERROR_OK;
         }
     }
-    return false;
+    return error;
 }
 
 
-static bool process_H_opts(int *argc, char ***argv)
+static error__t process_H_opts(int *argc, char *const *argv[])
 {
-    argv0 = (*argv)[0];
-    bool ok = true;
-    while (ok)
+    const char* argv0 = *argv[0];
+    error__t error = ERROR_OK;
+    while (!error)
     {
-        switch (getopt(*argc, *argv, "+Hfdnuts:e:"))
+        switch (getopt(*argc, *argv, "+hHfdnuts:e:"))
         {
+            case 'h':   usage(argv0);                                    exit(0);
             case 'H':   break;      // Expected this one, ignore
             case 'f':   do_validate = false;                        break;
             case 'd':   dump_index = true;                          break;
@@ -209,41 +262,44 @@ static bool process_H_opts(int *argc, char ***argv)
             case 'u':   do_lock = false;                            break;
             case 't':   convert_timestamps = true;                  break;
             case 's':
-                ok = DO_PARSE("start block", parse_uint, optarg, &dump_start);
+                error = ERROR_EXTEND(
+                    parse_uint_(optarg, &dump_start), "start block");
                 break;
             case 'e':
-                ok = DO_PARSE("end block", parse_uint, optarg, &dump_end);
+                error = ERROR_EXTEND(
+                    parse_uint_(optarg, &dump_end), "end block");
                 break;
             case '?':
             default:
-                fprintf(stderr, "Try `%s -h` for usage\n", argv0);
-                return false;
+                error = FAIL_("Invalid command line option.\n"
+                    "Try `%s -h` for usage", argv0);
+                break;
             case -1:
                 *argc -= optind;
                 *argv += optind;
-                return true;
+                return ERROR_OK;
         }
     }
-    return false;
+    return error;
 }
 
 
-static bool process_args(int argc, char **argv)
+static error__t process_args(int argc, char *const argv[])
 {
     read_only = argc >= 2  &&  strncmp(argv[1], "-H", 2) == 0;
 
     if (read_only)
         return
-            process_H_opts(&argc, &argv)  &&
-            TEST_OK_(argc == 1, "Wrong number of arguments")  &&
-            DO_(file_name = argv[0]);
+            process_H_opts(&argc, &argv)  ?:
+            TEST_OK_(argc == 1, "Wrong number of arguments")  ?:
+            DO(file_name = argv[0]);
     else
         return
-            process_opts(&argc, &argv)  &&
-            TEST_OK_(argc == 2, "Wrong number of arguments")  &&
-            DO_PARSE("capture mask",
-                parse_mask, argv[0], fa_entry_count, &archive_mask)  &&
-            DO_(file_name = argv[1]);
+            process_opts(&argc, &argv)  ?:
+            TEST_OK_(argc == 2, "Wrong number of arguments")  ?:
+            ERROR_EXTEND(parse_mask_(argv[0], fa_entry_count, &archive_mask),
+                "capture mask") ?:
+            DO(file_name = argv[1]);
 }
 
 
@@ -256,41 +312,45 @@ static bool process_args(int argc, char **argv)
 
 /* Resets the index area to zeros, even if the rest of the file is untouched.
  * This is necessary for a consistent freshly initialised database. */
-static bool reset_index(int file_fd, size_t index_data_size)
+static error__t reset_index(int file_fd, size_t index_data_size)
 {
     void *data_index;
-    bool ok =
-        TEST_NULL(data_index = valloc(index_data_size))  &&
-        DO_(memset(data_index, 0, index_data_size))  &&
-        TEST_write(file_fd, data_index, index_data_size);
+    ssize_t written = 0;
+    error__t error =
+        TEST_OK(data_index = valloc(index_data_size))  ?:
+        DO(memset(data_index, 0, index_data_size))  ?:
+        DO(written = write(file_fd, data_index, index_data_size))  ?:
+        TEST_OK((size_t) written == index_data_size);
     free(data_index);
-    return ok;
+    return error;
 }
 
-static bool prepare_new_header(struct disk_header *header)
+static error__t prepare_new_header(struct disk_header *header)
 {
     return
         initialise_header(header,
             &archive_mask, file_size,
             input_block_size, major_sample_count,
             first_decimation, second_decimation, sample_frequency,
-            timestamp_iir, fa_entry_count)  &&
-        DO_(print_header(stdout, header));
+            timestamp_iir, fa_entry_count)  ?:
+        DO(print_header(stdout, header));
 }
 
-static bool write_new_header(int file_fd, size_t *written)
+static error__t write_new_header(int file_fd, size_t *written)
 {
     struct disk_header *header;
-    bool ok =
-        TEST_NULL(header = valloc(DISK_HEADER_SIZE))  &&
-        DO_(memset(header, 0, DISK_HEADER_SIZE))  &&
-        prepare_new_header(header)  &&
-        TEST_IO(lseek(file_fd, 0, SEEK_SET))  &&
-        TEST_write(file_fd, header, DISK_HEADER_SIZE)  &&
-        reset_index(file_fd, header->index_data_size)  &&
-        DO_(*written = DISK_HEADER_SIZE + header->index_data_size);
+    ssize_t _written;
+    error__t error =
+        TEST_OK(header = valloc(DISK_HEADER_SIZE))  ?:
+        DO(memset(header, 0, DISK_HEADER_SIZE))  ?:
+        prepare_new_header(header)  ?:
+        TEST_IO(lseek(file_fd, 0, SEEK_SET))  ?:
+        DO(_written = write(file_fd, header, DISK_HEADER_SIZE))  ?:
+        TEST_OK(_written == DISK_HEADER_SIZE) ?:
+        reset_index(file_fd, header->index_data_size)  ?:
+        DO(*written = DISK_HEADER_SIZE + header->index_data_size);
     free(header);
-    return ok;
+    return error;
 }
 
 
@@ -308,7 +368,7 @@ static void show_progress(unsigned int n, unsigned int final_n)
 
 
 /* Verbose and slower near equivalent to posix_fallocate(). */
-static bool fill_zeros(int file_fd, size_t written)
+static error__t fill_zeros(int file_fd, size_t written)
 {
     uint32_t block_size = 512*K;
     void *zeros = valloc(block_size);
@@ -316,18 +376,23 @@ static bool fill_zeros(int file_fd, size_t written)
 
     uint64_t size_left = file_size - written;
     unsigned int final_n = (unsigned int) (size_left / block_size);
-    bool ok = true;
-    for (unsigned int n = 0; ok  &&  size_left >= block_size;
+    error__t error = ERROR_OK;
+    ssize_t _written = 0;
+    for (unsigned int n = 0; !error  &&  size_left >= block_size;
          size_left -= block_size, n += 1)
     {
-        ok = TEST_write(file_fd, zeros, block_size);
+        error =
+            DO(_written = write(file_fd, zeros, block_size))  ?:
+            TEST_OK(_written == block_size);
         show_progress(n, final_n);
     }
-    if (ok  &&  size_left > 0)
-        ok = TEST_write(file_fd, zeros, (size_t) size_left);
+    if (!error  &&  size_left > 0)
+        error =
+            DO(_written = write(file_fd, zeros, (size_t) size_left))  ?:
+            TEST_OK(_written == block_size);
     printf("\n");
     free(zeros);
-    return ok;
+    return error;
 }
 
 
@@ -341,18 +406,18 @@ static void print_timestamp(time_t timestamp)
 }
 
 
-static bool do_dump_index(int file_fd, struct disk_header *header)
+static error__t do_dump_index(int file_fd, struct disk_header *header)
 {
     /* Dumping the index isn't altogether straightforward -- we need to map it
      * into memory first! */
     struct data_index *data_index = NULL;
-    bool ok =
-        IF_(do_lock, lock_archive(file_fd))  &&
+    error__t error =
+        IF(do_lock, lock_archive(file_fd))  ?:
         TEST_IO(
             data_index = mmap(NULL, header->index_data_size,
                 PROT_READ, MAP_SHARED, file_fd,
                 (off64_t) header->index_data_start));
-    if (ok)
+    if (!error)
     {
         unsigned int block_count = header->major_block_count;
         if (dump_start > block_count)
@@ -384,25 +449,27 @@ static bool do_dump_index(int file_fd, struct disk_header *header)
         }
         TEST_IO(munmap(data_index, header->index_data_size));
     }
-    return ok;
+    return error;
 }
 
 
 /* Read an existing header and report. */
-static bool prepare_read_only(void)
+static error__t prepare_read_only(void)
 {
     int file_fd;
     struct disk_header header;
+    ssize_t bytes_read = 0;
     return
         TEST_IO_(file_fd = open(file_name, O_RDONLY),
-            "Unable to read file \"%s\"", file_name)  &&
-        FINALLY(
-            TEST_read(file_fd, &header, sizeof(header))  &&
-            IF_(do_validate,
-                get_filesize(file_fd, &file_size)  &&
-                validate_header(&header, file_size))  &&
-            IF_(dump_header, DO_(print_header(stdout, &header)))  &&
-            IF_(dump_index, do_dump_index(file_fd, &header)),
+            "Unable to read file \"%s\"", file_name)  ?:
+        DO_FINALLY(
+            DO(bytes_read = read(file_fd, &header, sizeof(header))) ?:
+            TEST_OK(bytes_read == sizeof(header))  ?:
+            IF(do_validate,
+                get_filesize(file_fd, &file_size)  ?:
+                validate_header(&header, file_size))  ?:
+            IF(dump_header, DO(print_header(stdout, &header)))  ?:
+            IF(dump_index, do_dump_index(file_fd, &header)),
 
             // Close opened file
             TEST_IO(close(file_fd)));
@@ -410,25 +477,25 @@ static bool prepare_read_only(void)
 
 
 /* Prepare dummy header and report what would be written. */
-static bool prepare_dry_run(void)
+static error__t prepare_dry_run(void)
 {
     int file_fd;
     struct disk_header header = {};
     return
-        IF_(!file_size_given,
+        IF(!file_size_given,
             TEST_IO_(file_fd = open(file_name, O_RDONLY),
-                "Unable to open archive \"%s\"", file_name)  &&
-            FINALLY(
+                "Unable to open archive \"%s\"", file_name)  ?:
+            DO_FINALLY(
                 get_filesize(file_fd, &file_size),
 
-                TEST_IO(close(file_fd))))  &&
+                TEST_IO(close(file_fd))))  ?:
         prepare_new_header(&header);
 }
 
 
 /* Actually do the work of creating a header and initialising the data store (if
  * required). */
-static bool prepare_create(void)
+static error__t prepare_create(void)
 {
     int file_fd;
     int open_flags =
@@ -437,19 +504,19 @@ static bool prepare_create(void)
     size_t written;
     return
         TEST_IO_(file_fd = open(file_name, open_flags, 0664),
-            "Unable to write to file \"%s\"", file_name)  &&
-        FINALLY(
-            lock_archive(file_fd)  &&
-            IF_(!file_size_given,
-                get_filesize(file_fd, &file_size))  &&
-            write_new_header(file_fd, &written)  &&
-            IF_(file_size_given,
+            "Unable to write to file \"%s\"", file_name)  ?:
+        DO_FINALLY(
+            lock_archive(file_fd)  ?:
+            IF(!file_size_given,
+                get_filesize(file_fd, &file_size))  ?:
+            write_new_header(file_fd, &written)  ?:
+            IF(file_size_given,
                 IF_ELSE(quiet_allocate,
                     /* posix_fallocate is marginally faster but shows no sign of
                      * progress. */
-                    TEST_0(posix_fallocate(
+                    TEST_OK(posix_fallocate(
                         file_fd, (off64_t) written,
-                        (off64_t) (file_size - written))),
+                        (off64_t) (file_size - written)) == 0),
                     /* If we use full_zeros we can show progress to the user. */
                     fill_zeros(file_fd, written))),
 
@@ -458,17 +525,17 @@ static bool prepare_create(void)
 
 int main(int argc, char **argv)
 {
-    if (!process_args(argc, argv))
-        /* For argument errors return 1. */
+    error__t error = process_args(argc, argv);
+    if (error)
+    /* For argument errors return 1. */
         return 1;
 
-    bool ok;
     if (read_only)
-        ok = prepare_read_only();
+       error = prepare_read_only();
     else if (dry_run)
-        ok = prepare_dry_run();
+       error = prepare_dry_run();
     else
-        ok = prepare_create();
+       error = prepare_create();
 
-    return ok ? 0 : 2;
+    return error_report(error) ? 2 : 0;
 }

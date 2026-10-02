@@ -188,7 +188,7 @@ static inline size_t _pure d_data_offset(
  *      first and second stages of decimation.
  *
  * These parameters determine the layout and operation of the archiver. */
-bool initialise_header(
+error__t initialise_header(
     struct disk_header *header,
     struct filter_mask *archive_mask,
     uint64_t disk_size,
