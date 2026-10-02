@@ -86,7 +86,6 @@ static unsigned int input_decimation_count;
  * The request_read() function ensures that the previously current block is
  * written and therefore is available. */
 static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t transform_signal = PTHREAD_COND_INITIALIZER;
 static size_t page_size;    // 4096
 
 
@@ -782,46 +781,46 @@ static uint64_t compute_samples(unsigned int block, unsigned int offset)
 }
 
 
-bool timestamp_to_start(
+error__t timestamp_to_start(
     uint64_t timestamp, bool all_data, uint64_t *samples_available,
     unsigned int *block, unsigned int *offset)
 {
-    bool ok;
+    error__t error = ERROR_OK;
     WITH_MUTEX(transform_mutex)
     {
         bool first_block;
         timestamp_to_block(timestamp, true, &first_block, block, offset);
-        ok =
+        error =
             TEST_OK_(
-                *block != header->current_major_block, "Start time too late")  &&
+                *block != header->current_major_block,
+                    "Start time too late")  ?:
             TEST_OK_(all_data  ||  data_index[*block].timestamp <= timestamp,
-                first_block ? "Start time too early" : "Start time in data gap");
-        if (ok)
+                first_block ?
+                    "Start time too early" : "Start time in data gap");
+        if (!error)
             *samples_available = compute_samples(*block, *offset);
     }
-    return ok;
+    return error;
 }
 
 
-bool timestamp_to_end(
+error__t timestamp_to_end(
     uint64_t timestamp, bool all_data, unsigned int start_block,
     unsigned int *block, unsigned int *offset)
 {
     uint64_t end_timestamp;
     unsigned int current;
 
-    LOCK(transform_lock);
-
-    current = header->current_major_block;
-    timestamp_to_block(timestamp, false, NULL, block, offset);
-    struct data_index *ix = &data_index[*block];
-    end_timestamp = ix->timestamp + ix->duration;
-
-    UNLOCK(transform_lock);
-
+    WITH_MUTEX(transform_mutex)
+    {
+        current = header->current_major_block;
+        timestamp_to_block(timestamp, false, NULL, block, offset);
+        struct data_index *ix = &data_index[*block];
+        end_timestamp = ix->timestamp + ix->duration;
+    }
     return
         TEST_OK_(all_data  ||  timestamp <= end_timestamp,
-            "End time too late")  &&
+            "End time too late")  ?:
         TEST_OK_(
             /* This test is a little tricky: checking that end comes no earlier
              * than start, but need to take wraparound into account.
@@ -897,10 +896,11 @@ void process_block(const void *block, uint64_t timestamp)
             double_decimate_block();
         if (must_write)
         {
-            LOCK(transform_lock);
-            write_major_block();
-            advance_index();
-            UNLOCK(transform_lock);
+            WITH_MUTEX(transform_mutex)
+            {
+                write_major_block();
+                advance_index();
+            }
 
             madvise_double_decimation();
         }

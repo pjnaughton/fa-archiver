@@ -85,7 +85,7 @@ struct reader {
      *  block           Major block to start reading
      *  id              FA id to read
      *  *buffer         Data written here, must be correct size */
-    bool (*read_block)(
+    error__t (*read_block)(
         int archive, unsigned int block, unsigned int id, void *buffer);
     /* Writes the given lines from a list of buffers to an output buffer:
      *  line_count      Number of samples to be written
@@ -109,18 +109,18 @@ struct reader {
 
 
 /* Converts an external mask into indexes into the archive. */
-static bool mask_to_archive(
+static error__t mask_to_archive(
     const struct filter_mask *mask, struct iter_mask *iter)
 {
     const struct disk_header *header = get_header();
     unsigned int ix = 0;
     unsigned int n = 0;
-    bool ok = true;
-    for (unsigned int i = 0; ok  &&  i < fa_entry_count; i ++)
+    error__t error = ERROR_OK;
+    for (unsigned int i = 0; !error  &&  i < fa_entry_count; i ++)
     {
         if (test_mask_bit(mask, i))
         {
-            ok = TEST_OK_(test_mask_bit(&header->archive_mask, i),
+            error = TEST_OK_(test_mask_bit(&header->archive_mask, i),
                 "BPM %d not in archive", i);
             iter->index[n] = (uint16_t) ix;
             n += 1;
@@ -129,7 +129,7 @@ static bool mask_to_archive(
             ix += 1;
     }
     iter->count = n;
-    return ok;
+    return error;
 }
 
 
@@ -141,7 +141,7 @@ static unsigned int round_up(uint64_t a, uint64_t b)
 
 /* Checks that the run of samples from (ix_start,offset) has no gaps.  Here the
  * start is an index block, but the offset is an offset in data points. */
-static bool check_run(
+static error__t check_run(
     const struct reader *reader, bool check_id0,
     unsigned int ix_start, unsigned int offset, uint64_t samples)
 {
@@ -158,7 +158,7 @@ static bool check_run(
 
 
 /* Computes a requested number of samples from an end date. */
-static bool compute_end_samples(
+static error__t compute_end_samples(
     const struct reader *reader,
     uint64_t end, unsigned int start_block, unsigned int start_offset,
     bool all_data, uint64_t *samples)
@@ -166,11 +166,11 @@ static bool compute_end_samples(
     const struct disk_header *header = get_header();
     unsigned int end_block, end_offset;
 
-    bool ok =
+    error__t error =
         timestamp_to_end(
-            end, all_data, start_block, &end_block, &end_offset)  &&
+            end, all_data, start_block, &end_block, &end_offset)  ?:
         TEST_OK(start_block != end_block  ||  start_offset <= end_offset);
-    if (ok)
+    if (!error)
     {
         /* Convert the two block and offset counts into a total FA count. */
         if (end_block < start_block)
@@ -181,9 +181,9 @@ static bool compute_end_samples(
 
         /* Finally convert FA samples to requested samples. */
         *samples = fa_samples >> reader->decimation_log2;
-        ok = TEST_OK_(*samples > 0, "No samples in selected range");
+        error = TEST_OK_(*samples > 0, "No samples in selected range");
     }
-    return ok;
+    return error;
 }
 
 
@@ -191,7 +191,7 @@ static bool compute_end_samples(
  * first sample offset.  If an end timestamp is given it is used to compute the
  * number of samples.  Both *samples and *offset are in units for the
  * appropriate data to be read. */
-static bool compute_start(
+static error__t compute_start(
     const struct reader *reader,
     uint64_t start, uint64_t end, bool all_data,
     uint64_t *samples, unsigned int *ix_block, unsigned int *offset)
@@ -200,19 +200,19 @@ static bool compute_start(
     return
         /* Convert requested timestamp into a starting index block and FA offset
          * into that block. */
-        timestamp_to_start(start, all_data, &available, ix_block, offset)  &&
-        IF_(end != 0,
-            TEST_OK_(start < end, "Time range runs backwards")  &&
+        timestamp_to_start(start, all_data, &available, ix_block, offset)  ?:
+        IF(end != 0,
+            TEST_OK_(start < end, "Time range runs backwards")  ?:
             compute_end_samples(
-                reader, end, *ix_block, *offset, all_data, samples))  &&
+                reader, end, *ix_block, *offset, all_data, samples))  ?:
         /* Convert offset and available counts into numbers appropriate for our
          * current data type. */
-        DO_(available >>= reader->decimation_log2;
-            *offset   >>= reader->decimation_log2)  &&
+        DO(available >>= reader->decimation_log2;
+            *offset   >>= reader->decimation_log2)  ?:
         /* Check the requested data set is valid and available. */
         IF_ELSE(all_data,
             // Truncate to available data if necessary
-            IF_(*samples > available, DO_(*samples = available)),
+            IF(*samples > available, DO(*samples = available)),
             // Otherwise ensure all requested data available
             TEST_OK_(*samples <= available,
                 "Only %"PRIu64" samples of %"PRIu64" requested available",
@@ -257,7 +257,7 @@ struct ts_buffer {
  * large enough to accomodate all the timestamps we're going to generate.  As
  * this could in fact end up being a lot of data we use the preallocated buffer
  * pool for this. */
-static bool allocate_timestamp_buffer(
+static error__t allocate_timestamp_buffer(
     enum send_timestamp send_timestamp, bool send_id0,
     struct ts_buffer *ts_buffer, unsigned int samples_per_block, uint64_t count)
 {
@@ -275,20 +275,20 @@ static bool allocate_timestamp_buffer(
             round_up(ts_count, pooled_buffer_size / sizeof(uint32_t));
         return
             TEST_OK_(ts_count == ts_count_64,
-                "Far too many samples requested")  &&
-            allocate_write_buffer(&ts_buffer->timestamps, timestamp_blocks)  &&
-            allocate_write_buffer(&ts_buffer->durations,  duration_blocks)  &&
-            IF_(send_id0,
+                "Far too many samples requested")  ?:
+            allocate_write_buffer(&ts_buffer->timestamps, timestamp_blocks)  ?:
+            allocate_write_buffer(&ts_buffer->durations,  duration_blocks)  ?:
+            IF(send_id0,
                 allocate_write_buffer(&ts_buffer->id0s, duration_blocks));
     }
     else
-        return true;
+        return ERROR_OK;
 }
 
 
 /* When sending a timestamp with each major block ("extended timestamps") we
  * start by send a header with block information. */
-static bool send_timestamp_header(
+static error__t send_timestamp_header(
     enum send_timestamp send_timestamp, bool send_id0,
     struct write_buffer *buffer, const struct reader *reader,
     unsigned int ix_block, unsigned int offset)
@@ -302,7 +302,7 @@ static bool send_timestamp_header(
             if (send_id0)
                 return BUFFER_ITEM(buffer, id0);
             else
-                return true;
+                return ERROR_OK;
 
         case SEND_BASIC:
         {
@@ -316,8 +316,8 @@ static bool send_timestamp_header(
                 (uint64_t) offset * data_index->duration /
                     reader->samples_per_fa_block;
             return
-                BUFFER_ITEM(buffer, timestamp)  &&
-                IF_(send_id0, BUFFER_ITEM(buffer, id0));
+                BUFFER_ITEM(buffer, timestamp)  ?:
+                IF(send_id0, BUFFER_ITEM(buffer, id0));
         }
 
         case SEND_EXTENDED:
@@ -338,7 +338,7 @@ static bool send_timestamp_header(
 
 /* For extended timestamps we write the timestamp and duration at the head of
  * each block, or possibly delayed to the end of the transfer. */
-static bool send_extended_timestamp(
+static error__t send_extended_timestamp(
     enum send_timestamp send_timestamp,
     struct ts_buffer *ts_buffer, struct write_buffer *buffer,
     unsigned int ix_block)
@@ -349,31 +349,31 @@ static bool send_extended_timestamp(
     {
         case SEND_EXTENDED:
             return
-                BUFFER_ITEM(buffer, data_index->timestamp)  &&
-                BUFFER_ITEM(buffer, data_index->duration)  &&
-                IF_(ts_buffer->send_id0,
+                BUFFER_ITEM(buffer, data_index->timestamp)  ?:
+                BUFFER_ITEM(buffer, data_index->duration)  ?:
+                IF(ts_buffer->send_id0,
                     BUFFER_ITEM(buffer, data_index->id_zero));
         case SEND_AT_END:
             return
-                BUFFER_ITEM(&ts_buffer->timestamps, data_index->timestamp)  &&
-                BUFFER_ITEM(&ts_buffer->durations,  data_index->duration)  &&
-                IF_(ts_buffer->send_id0,
+                BUFFER_ITEM(&ts_buffer->timestamps, data_index->timestamp)  ?:
+                BUFFER_ITEM(&ts_buffer->durations,  data_index->duration)  ?:
+                IF(ts_buffer->send_id0,
                     BUFFER_ITEM(&ts_buffer->id0s, data_index->id_zero));
         default:
-            return true;
+            return ERROR_OK;
     }
 }
 
 
 /* Writes the complete timestamp buffer. */
-static bool write_timestamp_buffer(
+static error__t write_timestamp_buffer(
     struct ts_buffer *ts_buffer, struct write_buffer *out_buffer)
 {
     return
-        BUFFER_ITEM(out_buffer, ts_buffer->count)  &&
-        write_delayed_buffer(&ts_buffer->timestamps, out_buffer)  &&
-        write_delayed_buffer(&ts_buffer->durations, out_buffer)  &&
-        IF_(ts_buffer->send_id0,
+        BUFFER_ITEM(out_buffer, ts_buffer->count)  ?:
+        write_delayed_buffer(&ts_buffer->timestamps, out_buffer)  ?:
+        write_delayed_buffer(&ts_buffer->durations, out_buffer)  ?:
+        IF(ts_buffer->send_id0,
             write_delayed_buffer(&ts_buffer->id0s, out_buffer));
 }
 
@@ -408,7 +408,7 @@ struct read_parse {
 };
 
 
-static bool transfer_data(
+static error__t transfer_data(
     const struct read_parse *parse, struct read_buffers *read_buffers,
     int archive, struct write_buffer *out_buffer, struct iter_mask *iter,
     struct ts_buffer *ts_buffer,
@@ -418,30 +418,30 @@ static bool transfer_data(
     const struct disk_header *header = get_header();
     size_t line_size_out = iter->count * reader->output_size(parse->data_mask);
 
-    bool ok = true;
-    while (ok  &&  count > 0)
+    error__t error = ERROR_OK;
+    while (!error  &&  count > 0)
     {
-        ok = send_extended_timestamp(
+        error = send_extended_timestamp(
             parse->send_timestamp, ts_buffer, out_buffer, ix_block);
 
         /* Read a single timeframe for each id from the archive.  This is
          * normally a single large disk IO block per BPM id. */
-        for (unsigned int i = 0; ok  &&  i < iter->count; i ++)
-            ok = reader->read_block(
+        for (unsigned int i = 0; !error  &&  i < iter->count; i ++)
+            error = reader->read_block(
                 archive, ix_block, iter->index[i], read_buffers->buffers[i]);
 
         /* Transpose the read data into output lines and write out in buffer
          * sized chunks. */
         unsigned int samples_read = reader->samples_per_fa_block;
-        while (ok  &&  offset < samples_read  &&  count > 0)
+        while (!error  &&  offset < samples_read  &&  count > 0)
         {
             /* Ensure we get enough workspace to write a least a single line!
              * Alas, can fail if writing fails. */
             size_t buf_length;
-            void *line_buffer =
-                get_buffer(out_buffer, line_size_out, &buf_length);
-            ok = line_buffer != NULL;
-            if (!ok)
+            void *line_buffer;
+            error = TEST_OK(line_buffer =
+                get_buffer(out_buffer, line_size_out, &buf_length));
+            if (error)
                 break;
 
             /* Enough lines to fill the write buffer, so long as we don't write
@@ -468,14 +468,14 @@ static bool transfer_data(
         offset = 0;
     }
 
-    return ok  &&
-        IF_(parse->send_timestamp == SEND_AT_END,
+    return error  ?:
+        IF(parse->send_timestamp == SEND_AT_END,
             write_timestamp_buffer(ts_buffer, out_buffer));
 }
 
 
-static bool read_data(
-    int scon, const char *client_name, const struct read_parse *parse)
+static error__t read_data(
+    struct buffered_file *file, const char *client_name, const struct read_parse *parse)
 {
     unsigned int ix_block, offset;      // Index of first point to send
     struct iter_mask iter = { 0 };      // List of IDs to read
@@ -484,43 +484,47 @@ static bool read_data(
 
     /* Three lots of buffers from the pool: read buffers, write buffer and an
      * optional timestamp buffer. */
+    int scon;
+    error__t error = get_client_socket(client_name, &scon);
+    if (error)
+        return error;
+
     ALLOCATE_READ_BUFFERS(read_buffers);    // Array of buffers, one for each ID
     ALLOCATE_WRITE_BUFFER(out_buffer, scon);  // Buffered writes
     ALLOCATE_TS_BUFFER(ts_buffer);      // For timestamps at end
 
-    bool ok =
+    error =
         /* Convert timestamps into index block, offset and sample count. */
         compute_start(
             parse->reader, parse->start, parse->end, parse->send_all_data,
-            &samples, &ix_block, &offset)  &&
+            &samples, &ix_block, &offset)  ?:
         /* If contiguous data requested ensure there are no gaps. */
-        IF_(parse->only_contiguous,
+        IF(parse->only_contiguous,
             check_run(parse->reader,
-                parse->check_id0, ix_block, offset, samples))  &&
+                parse->check_id0, ix_block, offset, samples))  ?:
         /* Prepare the iteration mask for efficient data delivery. */
-        mask_to_archive(&parse->read_mask, &iter)  &&
+        mask_to_archive(&parse->read_mask, &iter)  ?:
         /* Capture all the buffers needed.  This can fail if there are too many
          * readers trying to run at once. */
-        lock_buffers(&read_buffers, iter.count)  &&
-        allocate_write_buffer(&out_buffer, 1)  &&
+        lock_buffers(&read_buffers, iter.count)  ?:
+        allocate_write_buffer(&out_buffer, 1)  ?:
         allocate_timestamp_buffer(
             parse->send_timestamp, parse->send_id0, &ts_buffer,
-            parse->reader->samples_per_fa_block, samples)  &&
+            parse->reader->samples_per_fa_block, samples)  ?:
         /* Finally we're ready to go. */
         TEST_IO(archive = open(archive_filename, O_RDONLY));
-    bool write_ok = report_socket_error(scon, client_name, ok);
 
-    if (ok  &&  write_ok)
+    if (!error)
     {
-        write_ok =
-            IF_(parse->send_sample_count,
-                BUFFER_ITEM(&out_buffer, samples))  &&
+        error =
+            IF(parse->send_sample_count,
+                BUFFER_ITEM(&out_buffer, samples))  ?:
             send_timestamp_header(
                 parse->send_timestamp, parse->send_id0, &out_buffer,
-                parse->reader, ix_block, offset)  &&
+                parse->reader, ix_block, offset)  ?:
             transfer_data(
                 parse, &read_buffers, archive, &out_buffer,
-                &iter, &ts_buffer, ix_block, offset, samples)  &&
+                &iter, &ts_buffer, ix_block, offset, samples)  ?:
             flush_buffer(&out_buffer);
     }
 
@@ -530,7 +534,7 @@ static bool read_data(
     if (archive != -1)
         TEST_IO(close(archive));
 
-    return write_ok;
+    return error;
 }
 
 
@@ -543,7 +547,7 @@ static struct reader d_reader;
 static struct reader dd_reader;
 
 
-static bool read_fa_block(
+static error__t read_fa_block(
     int archive, unsigned int major_block, unsigned int id, void *block)
 {
     const struct disk_header *header = get_header();
@@ -552,13 +556,15 @@ static bool read_fa_block(
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
         fa_block_size * id);
+    ssize_t bytes_read = 0;
     return
-        DO_(request_read())  &&
-        TEST_IO(lseek(archive, offset, SEEK_SET))  &&
-        TEST_read(archive, block, fa_block_size);
+        DO(request_read())  ?:
+        TEST_IO(lseek(archive, offset, SEEK_SET))  ?:
+        DO(bytes_read = read(archive, block, fa_block_size))  ?:
+        TEST_OK((size_t) bytes_read == fa_block_size);
 }
 
-static bool read_d_block(
+static error__t read_d_block(
     int archive, unsigned int major_block, unsigned int id, void *block)
 {
     const struct disk_header *header = get_header();
@@ -570,13 +576,15 @@ static bool read_d_block(
         (uint64_t) header->major_block_size * major_block +
         header->archive_mask_count * fa_block_size +
         d_block_size * id);
+    ssize_t bytes_read = 0;
     return
-        DO_(request_read())  &&
-        TEST_IO(lseek(archive, offset, SEEK_SET))  &&
-        TEST_read(archive, block, d_block_size);
+        DO(request_read())  ?:
+        TEST_IO(lseek(archive, offset, SEEK_SET))  ?:
+        DO(bytes_read = read(archive, block, fa_block_size))  ?:
+        TEST_OK((size_t) bytes_read == fa_block_size);
 }
 
-static bool read_dd_block(
+static error__t read_dd_block(
     int archive, unsigned int major_block, unsigned int id, void *block)
 {
     const struct disk_header *header = get_header();
@@ -587,7 +595,7 @@ static bool read_dd_block(
     const struct decimated_data *dd_area = get_dd_area();
     memcpy(block, dd_area + offset,
         sizeof(struct decimated_data) * dd_reader.samples_per_fa_block);
-    return true;
+    return ERROR_OK;
 }
 
 
@@ -789,9 +797,9 @@ static error__t parse_seconds(const char **string, struct timespec *ts)
 {
     int sec;
     return
-        parse_int(string, &sec)  &&
-        parse_nanoseconds(string, &ts->tv_nsec)  &&
-        DO_(ts->tv_sec = sec);
+        parse_int(string, &sec)  ?:
+        parse_nanoseconds(string, &ts->tv_nsec)  ?:
+        DO(ts->tv_sec = sec);
 }
 
 
@@ -868,12 +876,12 @@ error__t process_read(
     struct buffered_file *file, char *client_name, const char *buf)
 {
     struct read_parse parse;
-    error__t error = ERROR_EXTEND(parse_read_request(&buff, &parse),
+    error__t error = ERROR_EXTEND(parse_read_request(&buf, &parse),
         "Read Request");
     if (error)
         return error;
     else
-        return read_data(client, &parse);
+        return read_data(file, client_name, &parse);
 }
 
 

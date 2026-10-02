@@ -95,8 +95,8 @@ static unsigned int output_block_count = 50;    // Number of buffered blocks
 /* Description of settings above to be read from configuration file. */
 static const struct config_entry config_table[] = {
     CONFIG(decimation_factor,   parse_uint),
-    CONFIG(comb_orders,         parse_uint_array),
-    CONFIG(compensation_filter, parse_double_array),
+    CONFIG(comb_orders,         parse_uint_array_),
+    CONFIG(compensation_filter, parse_double_array_),
     CONFIG(filter_decimation,   parse_uint, OPTIONAL),
     CONFIG(output_sample_count, parse_uint, OPTIONAL),
     CONFIG(output_block_count,  parse_uint, OPTIONAL),

@@ -42,6 +42,8 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
+
 #include "fa_sniffer.h"
 #include "mask.h"
 #include "matlab.h"
@@ -77,15 +79,15 @@ static void sleep_until(unsigned int duration)
         next_sleep.tv_nsec -= 1000000000;
         next_sleep.tv_sec += 1;
     }
-    IGNORE(TEST_0(clock_nanosleep(
+    IGNORE(TEST_OK(!clock_nanosleep(
         CLOCK_MONOTONIC, TIMER_ABSTIME, &next_sleep, NULL)));
 }
 
-static bool read_replay_block(
+static error__t read_replay_block(
     struct fa_row *rows, size_t size, uint64_t *timestamp)
 {
     if (interrupted)
-        return false;
+        return FAIL_("Interrupted");
 
     size_t row_count = size / fa_entry_count / FA_ENTRY_SIZE;
     for (size_t i = 0; i < row_count; i ++)
@@ -113,7 +115,7 @@ static bool read_replay_block(
     // 100us = 100,000ns per row
     sleep_until((unsigned int) (100000 * row_count));
     *timestamp = get_timestamp();
-    return true;
+    return ERROR_OK;
 }
 
 
@@ -227,7 +229,7 @@ static error__t prepare_replay_data(struct region *region)
 {
     bool found_data, found_ids, found_id0;
     struct matlab_matrix data, ids, id0;
-    size_t data_size;
+    size_t data_size = 0;
     unsigned int columns;
     return
         /* Prepare and validate the data area. */
@@ -257,21 +259,21 @@ static error__t prepare_replay_data(struct region *region)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Dummy sniffer using replay data. */
 
-static bool reset_replay(void)
+static error__t reset_replay(void)
 {
     interrupted = false;
-    return true;
+    return ERROR_OK;
 }
 
-static bool read_replay_status(struct fa_status *status)
+static error__t read_replay_status(struct fa_status *status)
 {
     return FAIL_("Sniffer status unavailable in replay mode");
 }
 
-static bool interrupt_replay(void)
+static error__t interrupt_replay(void)
 {
     interrupted = true;
-    return true;
+    return ERROR_OK;
 }
 
 static const struct sniffer_context sniffer_replay = {

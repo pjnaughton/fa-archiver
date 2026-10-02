@@ -50,52 +50,45 @@
 
 /* Supporting parse routines for arrays. */
 
+typedef error__t (*array_parser_t)(
+        const char **string, size_t *count, void *result, size_t max_length);
+
 /* Generic routine for parsing an array of values. */
-static bool parse_array(
-    const char **string, parser_t parse_type,
-    struct void_array *result, size_t type_size)
+static error__t parse_array_(
+    const char **string, struct void_array *result,
+    array_parser_t parser, size_t type_size)
 {
     /* Start with a sensible upper bound for the number of values and allocate
      * enough for this; we'll then resize back down when we're done.  There
      * can't be more than one element every two characters as separators are
      * mandatory in this parser. */
-    unsigned int initial_count = (unsigned int) (strlen(*string) + 1) / 2;
-    char *data = malloc(type_size * initial_count);
-    unsigned int count = 0;
-    bool ok = true;
-    bool whitespace = true;     // Did we see whitespace before this?
-    while (ok  &&  **string != 0)
+    size_t initial_count = (strlen(*string) + 1) / 2;
+    void *data = malloc(type_size * initial_count);
+    size_t count = 0;
+    error__t error = parser(string, &count, data, initial_count);
+    if (!error)
     {
-        ok =
-            TEST_OK(count < initial_count)  &&
-            TEST_OK_(whitespace, "Whitespace separator expected")  &&
-            parse_type(string, data + type_size * count);
-        whitespace = skip_whitespace(string);
-        count += 1;
-    }
-    if (ok)
-    {
-        result->count = count;
+        result->count = (unsigned int) count;
         result->data = realloc(data, type_size * count);
     }
     else
         free(data);
-    return ok;
+    return error;
 }
 
 
-bool parse_uint_array(const char **string, struct uint_array *result)
+error__t parse_uint_array_(const char **string, struct uint_array *result)
 {
-    return parse_array(
-        string, (parser_t) parse_uint,
-        (struct void_array *) result, sizeof(unsigned int));
+     return parse_array_(
+        string, (struct void_array *) result,
+        (array_parser_t) parse_uint_array, sizeof(unsigned int));
 }
 
-bool parse_double_array(const char **string, struct double_array *result)
+error__t parse_double_array_(const char **string, struct double_array *result)
 {
-    return parse_array(
-        string, (parser_t) parse_double,
-        (struct void_array *) result, sizeof(double));
+    return parse_array_(
+        string,  (struct void_array *) result,
+        (array_parser_t) parse_double_array,sizeof(double));
 }
 
 
@@ -231,7 +224,7 @@ error__t config_parse_file(
 
     /* Array of seen flags for each configuration entry, used to ensure that
      * every needed configuration setting is set. */
-    bool seen[config_size] = {false};
+    bool seen[config_size];
 
     /* Process each line in the file. */
     bool eof = false;

@@ -36,9 +36,11 @@
 #include <string.h>
 #include <pthread.h>
 
+#include "common.h"
 #include "error.h"
-#include "list.h"
 #include "locking.h"
+
+#include "list.h"
 
 #include "pool.h"
 
@@ -46,7 +48,7 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Buffer pool. */
 
-DECLARE_LOCKING(buffer_lock);
+static pthread_mutex_t buffer_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 struct pool_entry {
     struct pool_entry *next;
@@ -60,41 +62,43 @@ size_t pooled_buffer_size;
 
 
 
-bool lock_buffers(struct read_buffers *buffers, unsigned int count)
+error__t lock_buffers(struct read_buffers *buffers, unsigned int count)
 {
-    bool ok;
-    LOCK(buffer_lock);
-    ok = TEST_OK_(count <= pool_size, "Read too busy");
-    if (ok)
+    error__t error = ERROR_OK;
+    WITH_MUTEX(buffer_mutex)
     {
-        pool_size -= count;
-        buffers->buffers = malloc(count * sizeof(void *));
-        buffers->count = count;
-        for (unsigned int i = 0; i < count; i ++)
+        error = TEST_OK_(count <= pool_size, "Read too busy");
+        if (!error)
         {
-            struct pool_entry *entry = buffer_pool;
-            buffer_pool = entry->next;
-            buffers->buffers[i] = entry->buffer;
+            pool_size -= count;
+            buffers->buffers = malloc(count * sizeof(void *));
+            buffers->count = count;
+            for (unsigned int i = 0; i < count; i ++)
+            {
+                struct pool_entry *entry = buffer_pool;
+                buffer_pool = entry->next;
+                buffers->buffers[i] = entry->buffer;
+            }
         }
     }
-    UNLOCK(buffer_lock);
-    return ok;
+    return error;
 }
 
 
 void unlock_buffers(struct read_buffers *buffers)
 {
-    LOCK(buffer_lock);
-    for (unsigned int i = 0; i < buffers->count; i ++)
+    WITH_MUTEX(buffer_mutex)
     {
-        /* Recover the pool_entry address and chain back onto free list. */
-        struct pool_entry *entry =
-            container_of(buffers->buffers[i], struct pool_entry, buffer[0]);
-        entry->next = buffer_pool;
-        buffer_pool = entry;
+        for (unsigned int i = 0; i < buffers->count; i ++)
+        {
+            /* Recover the pool_entry address and chain back onto free list. */
+            struct pool_entry *entry =
+                container_of(buffers->buffers[i], struct pool_entry, buffer[0]);
+            entry->next = buffer_pool;
+            buffer_pool = entry;
+        }
+        pool_size += buffers->count;
     }
-    pool_size += buffers->count;
-    UNLOCK(buffer_lock);
     free(buffers->buffers);
 }
 
@@ -117,11 +121,11 @@ void initialise_buffer_pool(size_t buffer_size, unsigned int count)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Write buffers. */
 
-bool allocate_write_buffer(struct write_buffer *buffer, unsigned int count)
+error__t allocate_write_buffer(struct write_buffer *buffer, unsigned int count)
 {
     return
-        lock_buffers(&buffer->buffers, count)  &&
-        TEST_NULL(buffer->out_pointers = calloc(count, sizeof(size_t)));
+        lock_buffers(&buffer->buffers, count)  ?:
+        TEST_OK(buffer->out_pointers = calloc(count, sizeof(size_t)));
 }
 
 
@@ -132,48 +136,51 @@ void release_write_buffer(struct write_buffer *buffer)
 }
 
 
-bool flush_buffer(struct write_buffer *buffer)
+error__t flush_buffer(struct write_buffer *buffer)
 {
     ASSERT_OK(buffer->buffers.count == 1  &&  buffer->file >= 0);
-    return IF_(buffer->out_pointers[0] > 0,
-        TEST_write_(
-            buffer->file, buffer->buffers.buffers[0], buffer->out_pointers[0],
-            "Error writing to client")  &&
-        DO_(buffer->out_pointers[0] = 0));
+    ssize_t bytes_written = 0;
+    return IF(buffer->out_pointers[0] > 0,
+        DO(bytes_written =
+            write(buffer->file, buffer->buffers.buffers[0],
+                  buffer->out_pointers[0]))  ?:
+        TEST_OK_((size_t) bytes_written == buffer->out_pointers[0],
+            "Error writing to client")  ?:
+        DO(buffer->out_pointers[0] = 0));
 }
 
 
 /* Helper routine to ensure length bytes free in buffer by flushing or advancing
  * buffer if necessary. */
-static bool ensure_buffer(struct write_buffer *buffer, size_t length)
+static error__t ensure_buffer(struct write_buffer *buffer, size_t length)
 {
     unsigned int current = buffer->current_buffer;
     if (length + buffer->out_pointers[current] > pooled_buffer_size)
     {
         ASSERT_OK(length <= pooled_buffer_size);
         if (current + 1 < buffer->buffers.count)
-            return DO_(buffer->current_buffer += 1);
+            return DO(buffer->current_buffer += 1);
         else
             return flush_buffer(buffer);
     }
     else
-        return true;
+        return ERROR_OK;
 }
 
 
-bool write_buffer(struct write_buffer *buffer, const void *data, size_t length)
+error__t write_buffer(struct write_buffer *buffer, const void *data, size_t length)
 {
-    if (ensure_buffer(buffer, length))
+    error__t error = ensure_buffer(buffer, length);
+    if (!error)
     {
         unsigned int current = buffer->current_buffer;
         void *target =
             buffer->buffers.buffers[current] + buffer->out_pointers[current];
         memcpy(target, data, length);
         buffer->out_pointers[current] += length;
-        return true;
     }
-    else
-        return false;
+
+    return error;
 }
 
 
@@ -198,12 +205,12 @@ void release_buffer(struct write_buffer *buffer, size_t length)
 }
 
 
-bool write_delayed_buffer(
+error__t write_delayed_buffer(
     struct write_buffer *buffer_in, struct write_buffer *buffer_out)
 {
-    bool ok = true;
-    for (unsigned int i = 0; ok  &&  i <= buffer_in->current_buffer; i ++)
-        ok = write_buffer(buffer_out,
+    error__t error = ERROR_OK;
+    for (unsigned int i = 0; !error  &&  i <= buffer_in->current_buffer; i ++)
+        error = write_buffer(buffer_out,
             buffer_in->buffers.buffers[i], buffer_in->out_pointers[i]);
-    return ok;
+    return error;
 }

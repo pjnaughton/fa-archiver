@@ -43,7 +43,7 @@ struct read_buffers {
 
 
 /* Allocates the requested number of buffers, fails if none available. */
-bool lock_buffers(struct read_buffers *buffers, unsigned int count);
+error__t lock_buffers(struct read_buffers *buffers, unsigned int count);
 /* Releases previously allocated buffer block.  Safe to call if count==0. */
 void unlock_buffers(struct read_buffers *buffers);
 
@@ -76,14 +76,14 @@ struct write_buffer {
 
 /* Allocates write buffer.  Assumes the buffer has been correctly zero
  * initialised with ALLOCATE_WRITE_BUFFER. */
-bool allocate_write_buffer(struct write_buffer *buffer, unsigned int count);
+error__t allocate_write_buffer(struct write_buffer *buffer, unsigned int count);
 /* Must be called to release buffer. */
 void release_write_buffer(struct write_buffer *buffer);
 
 /* Ensures all data in buffer is transmitted. */
-bool flush_buffer(struct write_buffer *buffer);
+error__t flush_buffer(struct write_buffer *buffer);
 /* Writes given data to buffer, flushing buffer to make room as required. */
-bool write_buffer(struct write_buffer *buffer, const void *data, size_t length);
+error__t write_buffer(struct write_buffer *buffer, const void *data, size_t length);
 
 /* Returns pointer to internal buffer of length at least min_length.  Data is
  * written if necessary, and the actual length available is returned. */
@@ -95,5 +95,5 @@ void release_buffer(struct write_buffer *buffer, size_t length);
 
 /* Writes from buffer_in to buffer_out, to be used when buffer_in has been used
  * as a delay buffer. */
-bool write_delayed_buffer(
+error__t write_delayed_buffer(
     struct write_buffer *buffer_in, struct write_buffer *buffer_out);

@@ -31,7 +31,7 @@
  * structures, each defining how the corresponding config entry is to be
  * processed. */
 
-typedef bool (*parser_t)(const char **string, void *result);
+typedef error__t (*parser_t)(const char **string, void *result);
 
 struct config_entry
 {
@@ -45,7 +45,7 @@ struct config_entry
     { #variable, &variable, (parser_t) parser, ## optional }
 #define OPTIONAL true
 
-bool config_parse_file(
+error__t config_parse_file(
     const char *file_name, const struct config_entry *config_table,
     size_t config_size);
 
@@ -60,5 +60,5 @@ DECLARE_ARRAY_TYPE(unsigned int, uint);
 DECLARE_ARRAY_TYPE(double, double);
 DECLARE_ARRAY_TYPE(void, void);
 
-bool parse_uint_array(const char **string, struct uint_array *result);
-bool parse_double_array(const char **string, struct double_array *result);
+error__t parse_uint_array_(const char **string, struct uint_array *result);
+error__t parse_double_array_(const char **string, struct double_array *result);

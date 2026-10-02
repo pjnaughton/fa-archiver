@@ -40,6 +40,8 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
+
 #include "fa_sniffer.h"
 #include "mask.h"
 
@@ -273,7 +275,8 @@ error__t map_matlab_file(int file, struct region *region)
 }
 
 
-error__t read_data_element(struct region *region, struct region *result, int *type)
+error__t read_data_element(
+    struct region *region, struct region *result, int *type)
 {
     size_t space = region->size - (size_t) (region->ptr - region->start);
     // What is this 8?
@@ -298,7 +301,7 @@ error__t read_data_element(struct region *region, struct region *result, int *ty
         else
         {
             /* Normal format. */
-            *type = tag;
+            *type = (int) tag;
             uint32_t size = elements[1];
             result->size = size;
             result->start = region->ptr + 8;
@@ -367,7 +370,7 @@ error__t read_matlab_matrix(
         IF(matrix->complex_data,
             read_data_element(&input, &matrix->imag, &type)  ?:
             TEST_OK_(
-                type == matrix->data_type  ?:
+                type == matrix->data_type  &&
                 matrix->imag.size == matrix->real.size,
                 "Imaginary and real parts should be the same type of data"))  ?:
 
@@ -388,7 +391,7 @@ error__t find_matrix_by_name(
     error__t error = ERROR_OK;
     while (!error  &&  !(*found)  &&  nonempty_region(&input))
     {
-        int type;
+        int type = 0;
         error = read_data_element(&input, &element, &type)  ?:
                 IF(type == miMATRIX,
                      read_matlab_matrix(&element, matrix)  ?:

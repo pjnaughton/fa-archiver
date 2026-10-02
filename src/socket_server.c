@@ -143,6 +143,19 @@ static error__t get_client_name(int sock, char client_name[], size_t length)
         );
 }
 
+error__t get_client_socket(const char *client_name, int *sock)
+{
+    for_clients(client, &client_list)
+    {
+        if (strcmp(client->name, client_name) == 0)
+        {
+            *sock = client->sock;
+            return ERROR_OK;
+        }
+    }
+    return FAIL_("No client with name \"%s\"", client_name);
+}
+
 /* Adds newly connected client to list of connections. */
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Formatting */
@@ -458,20 +471,12 @@ static void dispatch_command(
 
 
 /* Using cork should be harmless and should increase write efficiency. */
-error__t set_socket_cork(char *client_name, bool cork)
+error__t set_socket_cork(const char *client_name, bool cork)
 {
     int _cork = cork;       // In case sizeof(bool) isn't sizeof(int)
     int sock = 0;
-    for_clients(client, &client_list)
-    {
-        if (strcmp(client->name, client_name) == 0)
-        {
-            sock = client->sock;
-            break;
-        }
-    }
     return
-        TEST_OK_(sock, "No client matches name")  ?:
+        get_client_socket(client_name, &sock)  ?:
         TEST_IO(setsockopt(sock, SOL_TCP, TCP_CORK, &_cork, sizeof(_cork)));
 }
 
