@@ -214,7 +214,8 @@ static error__t process_options(int *argc, char ***argv)
             case -1:
                 *argc -= optind;
                 *argv += optind;
-                break;
+                return error;
+                // break;
         }
     }
     return error;

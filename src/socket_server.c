@@ -552,8 +552,47 @@ static void *run_server(void *context)
 }
 
 
+
+error__t initialise_server(
+    struct buffer *fa_buffer, struct buffer *decimated,
+    unsigned int _events_fa_id, const char *_server_name,
+    const char *bind_address, int port, bool extra, bool reuseaddr)
+{
+    initialise_subscribe(fa_buffer, decimated);
+    fa_block_buffer = fa_buffer;
+    events_fa_id = _events_fa_id;
+    server_name = _server_name;
+    debug_commands = extra;
+
+    struct sockaddr_in sin = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = INADDR_ANY,
+        .sin_port = htons((uint16_t) port)
+    };
+    int reuse = 1;
+    return
+        IF(bind_address,
+            TEST_OK_(inet_aton(bind_address, &sin.sin_addr),
+                "Malformed listening address"))  ?:
+        TEST_IO(server_socket = socket(AF_INET, SOCK_STREAM, 0))  ?:
+        IF(reuseaddr,
+            TEST_IO(setsockopt(server_socket, SOL_SOCKET, SO_REUSEADDR,
+                &reuse, sizeof(reuse))))  ?:
+        TEST_IO_(
+            bind(server_socket, (struct sockaddr *) &sin, sizeof(sin)),
+            "Unable to bind to server socket")  ?:
+        TEST_IO(listen(server_socket, 5))  ?:
+        DO(log_message("Server listening on port %d", port));
+}
+
 error__t start_server(void)
 {
     return TEST_PTHREAD(pthread_create(
         &server_thread, NULL, run_server, (void *) (intptr_t) server_socket));
+}
+
+void terminate_server(void)
+{
+    IGNORE(TEST_PTHREAD(pthread_cancel(server_thread)));
+    /* We probably need to kill all the client threads. */
 }
