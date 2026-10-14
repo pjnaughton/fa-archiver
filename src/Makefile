@@ -77,7 +77,7 @@ prepare_SRCS += disk.c
 
 # FA data capture
 capture_SRCS += capture.c           # Command line interface
-capture_SRCS += parse_time.c       # Time parsing functions
+capture_SRCS += parse_time.c        # Time parsing functions
 capture_SRCS += matlab.c            # Matlab header support
 
 testgig_SRCS += testgig.c

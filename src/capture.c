@@ -421,12 +421,12 @@ static error__t parse_opts(int *argc, char ***argv)
             case 'b':   error = parse_start(parse_before, optarg);     break;
             case 'p':
                 error =
-                    ERROR_EXTEND(PARSE_ARG(parse_int, optarg, &port),
+                    ERROR_EXTEND(DO_PARSE(parse_int, optarg, &port),
                         "Server Port");
                 break;
             case 'f':
                 error = ERROR_EXTEND(
-                    PARSE_ARG(parse_data_format, optarg, &data_format),
+                    DO_PARSE(parse_data_format, optarg, &data_format),
                     "Data Format");
                 break;
             default:
@@ -480,7 +480,7 @@ static error__t parse_args(int argc, char **argv)
          * the server settings, but before we parse the sample count or capture
          * mask, because these use the settings we read. */
         read_archive_parameters()  ?:
-        ERROR_EXTEND(PARSE_ARG(parse_mask, argv[0], fa_entry_count, &capture_mask),
+        ERROR_EXTEND(DO_PARSE(parse_mask, argv[0], fa_entry_count, &capture_mask),
             "capture mask")  ?:
         IF(argc == 2,
             ERROR_EXTEND(parse_samples(argv[1], &sample_count), "sample count"));

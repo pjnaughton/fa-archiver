@@ -128,13 +128,13 @@ static error__t parse_args(int argc, char *argv[], struct args *args)
 {
     return
         TEST_OK_(argc > 1, "Must specify number of bpms in message")  ?:
-        ERROR_EXTEND(PARSE_ARG(parse_uint, argv[1], &args->bpm_count),
+        ERROR_EXTEND(DO_PARSE(parse_uint, argv[1], &args->bpm_count),
             "BPM count")  ?:
         TEST_OK_(
             0 < args->bpm_count  &&  args->bpm_count <= LIBERAS_PER_DATAGRAM,
             "Invalid number of bpms")  ?:
         IF(argc > 2,
-            ERROR_EXTEND(PARSE_ARG(parse_uint, argv[2], &args->message_count),
+            ERROR_EXTEND(DO_PARSE(parse_uint, argv[2], &args->message_count),
                 "Message count"));
 }
 

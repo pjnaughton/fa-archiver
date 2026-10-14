@@ -379,7 +379,7 @@ static error__t fill_zeros(int file_fd, size_t written)
     error__t error = ERROR_OK;
     ssize_t _written = 0;
     for (unsigned int n = 0; !error  &&  size_left >= block_size;
-         size_left -= block_size, n += 1)
+        size_left -= block_size, n += 1)
     {
         error =
             DO(_written = write(file_fd, zeros, block_size))  ?:
@@ -389,7 +389,7 @@ static error__t fill_zeros(int file_fd, size_t written)
     if (!error  &&  size_left > 0)
         error =
             DO(_written = write(file_fd, zeros, (size_t) size_left))  ?:
-            TEST_OK(_written == block_size);
+            TEST_OK(_written == (ssize_t) size_left);
     printf("\n");
     free(zeros);
     return error;
@@ -528,7 +528,7 @@ int main(int argc, char **argv)
     error__t error = process_args(argc, argv);
     if (error)
     /* For argument errors return 1. */
-        return 1;
+        return error_report(error);
 
     if (read_only)
        error = prepare_read_only();

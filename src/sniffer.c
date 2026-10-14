@@ -154,7 +154,8 @@ static error__t read_sniffer_device(
     while (length > 0)
     {
         ssize_t rx = read(fa_sniffer, buffer, length);
-        error__t error = TEST_OK_(rx > 0, "Failed reading from \"%s\"", fa_sniffer_device);
+        error__t error = TEST_OK_(rx > 0,
+            "Failed reading from \"%s\"", fa_sniffer_device);
         if (error)
             return error;
 
@@ -196,7 +197,8 @@ static const struct sniffer_context sniffer_device = {
 };
 
 error__t initialise_sniffer_device(
-    const char *device_name, unsigned int fa_entry_count, const struct sniffer_context **context)
+    const char *device_name, unsigned int fa_entry_count,
+    const struct sniffer_context **context)
 {
     fa_sniffer_device = device_name;
     int current_count;

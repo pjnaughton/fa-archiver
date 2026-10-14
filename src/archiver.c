@@ -174,20 +174,20 @@ static error__t process_options(int *argc, char ***argv)
     {
         switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:E:B:XRGS:N"))
         {
-            case 'h':   usage();                                    exit(0);
-            case 'c':   decimation_config = optarg;                 break;
-            case 'n':   server_name = optarg;                       break;
-            case 'l':   fa_id_list = optarg;                        break;
-            case 'r':   boost_priority = true;                      break;
-            case 'q':   verbose = false;                            break;
-            case 't':   timestamp_logging(true);                    break;
-            case 'D':   daemon_mode = true;                         break;
-            case 'p':   pid_filename = optarg;                      break;
-            case 'X':   extra_commands = true;                      break;
-            case 'R':   reuseaddr = true;                           break;
-            case 'B':   server_bind_address = optarg;               break;
+            case 'h':   usage();                                       exit(0);
+            case 'c':   decimation_config = optarg;                    break;
+            case 'n':   server_name = optarg;                          break;
+            case 'l':   fa_id_list = optarg;                           break;
+            case 'r':   boost_priority = true;                         break;
+            case 'q':   verbose = false;                               break;
+            case 't':   timestamp_logging(true);                       break;
+            case 'D':   daemon_mode = true;                            break;
+            case 'p':   pid_filename = optarg;                         break;
+            case 'X':   extra_commands = true;                         break;
+            case 'R':   reuseaddr = true;                              break;
+            case 'B':   server_bind_address = optarg;                  break;
             case 'd':   fa_sniffer_device = optarg;
-                        error = set_sniffer_source(SNIFFER_DEVICE); break;
+                        error = set_sniffer_source(SNIFFER_DEVICE);    break;
             case 'F':   fa_sniffer_device = optarg;
                         error = set_sniffer_source(SNIFFER_REPLAY);    break;
             case 'G':   error = set_sniffer_source(SNIFFER_GIGABIT);   break;
@@ -215,7 +215,6 @@ static error__t process_options(int *argc, char ***argv)
                 *argc -= optind;
                 *argv += optind;
                 return error;
-                // break;
         }
     }
     return error;
