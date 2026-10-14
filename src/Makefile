@@ -17,25 +17,11 @@ INSTALL = install
 
 default:    # Default target comes first!
 
-CFLAGS += -std=gnu99
-CFLAGS += -O3
-CFLAGS += -g
+C_UTILS = /workspace/base-c-utils/src
 
-CFLAGS += -Werror
-CFLAGS += -Wall -Wextra
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -Wno-missing-field-initializers
-CFLAGS += -Wundef
-CFLAGS += -Wshadow
-CFLAGS += -Wcast-align
-CFLAGS += -Wwrite-strings
-CFLAGS += -Wredundant-decls
-CFLAGS += -Wmissing-prototypes
-CFLAGS += -Wmissing-declarations
-CFLAGS += -Wstrict-prototypes
-CFLAGS += -Wcast-qual
-CFLAGS += -Woverflow
-CFLAGS += -Wconversion
+include $(C_UTILS)/Makefile.extra # Optional
+
+
 
 CFLAGS_clang += -Wstrict-overflow=5
 CFLAGS_clang += -Wmost
@@ -52,23 +38,20 @@ CFLAGS += $(shell getconf LFS_CFLAGS)
 CFLAGS += $(CFLAGS_$(CC_NAME))
 CFLAGS += $(CFLAGS_$(CC_NAME)-$(CC_VERSION))
 
-C-UTILS = /workspace/yl/base-c-utils
-
 CPPFLAGS += -I$(DEVICE_DIR)
-CPPFLAGS += -I$(C-UTILS)/include
+CPPFLAGS += -iquote$(C_UTILS)
+
 CPPFLAGS += -D_GNU_SOURCE
 CPPFLAGS += -D_FORTIFY_SOURCE=2
 
 CPPFLAGS += -DLIBERA_GROUPING=$(LIBERA_GROUPING)
 
 LDLIBS += -lpthread -lrt -lm
-LDLIBS += -lc-utils
-
-LDFLAGS += -L$(C-UTILS)/lib/linux-x86_64
 
 BUILD = archiver prepare capture testgig
 
 COMMON_SRCS += mask.c               # BPM capture mask support
+COMMON_SRCS += $(notdir $(wildcard $(C_UTILS)/*.c))
 
 # FA sniffer archiver
 archiver_SRCS += archiver.c         # Command line interface to archiver
@@ -99,19 +82,23 @@ capture_SRCS += matlab.c            # Matlab header support
 
 testgig_SRCS += testgig.c
 
+# Build base-c-utils in BUILD_DIR
+%.o: $(C_UTILS)/%.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+
 
 BUILD_NAMES = $(patsubst %,$(PROGRAM_PREFIX)%,$(BUILD))
 default: $(BUILD_NAMES) check_alignment
 
 define expand_build
-$(PROGRAM_PREFIX)$(target): $(COMMON_SRCS:.c=.o) $($(target)_SRCS:.c=.o)
+$(PROGRAM_PREFIX)$(target): $(C_UTILS_OBJS) $(COMMON_SRCS:.c=.o) $($(target)_SRCS:.c=.o)
 	$$(LINK.o) $$^ $$(LOADLIBES) $$(LDFLAGS) $$(LDLIBS) -o $$@
 endef
 $(foreach target,$(BUILD),$(eval $(expand_build)))
 
 %.d: %.c
-	set -o pipefail && $(CC) -M $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(LDLIBS) $< | \
-            sed '1s/:/ $@:/' >$@
+	set -o pipefail && $(CC) -M $(CPPFLAGS) $(CFLAGS) $< | \
+            sed '1s/:/ $@:/' > $@
 include $(patsubst %.c,%.d,$(foreach target,$(BUILD),$($(target)_SRCS)))
 
 # Target for assembler build for code generation inspection.
