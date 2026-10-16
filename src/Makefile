@@ -17,7 +17,7 @@ INSTALL = install
 
 default:    # Default target comes first!
 
-C_UTILS = /workspace/base-c-utils/src
+C_UTILS = $(TOP)/../base-c-utils/src
 
 include $(C_UTILS)/Makefile.extra # Optional
 
@@ -48,7 +48,7 @@ CPPFLAGS += -DLIBERA_GROUPING=$(LIBERA_GROUPING)
 
 LDLIBS += -lpthread -lrt -lm
 
-BUILD = archiver prepare capture testgig
+BUILD = archiver prepare capture testnetwork
 
 COMMON_SRCS += mask.c               # BPM capture mask support
 COMMON_SRCS += $(notdir $(wildcard $(C_UTILS)/*.c))
@@ -80,7 +80,7 @@ capture_SRCS += capture.c           # Command line interface
 capture_SRCS += parse_time.c        # Time parsing functions
 capture_SRCS += matlab.c            # Matlab header support
 
-testgig_SRCS += testgig.c
+testnetwork_SRCS += testnetwork.c
 
 # Build base-c-utils in BUILD_DIR
 %.o: $(C_UTILS)/%.c
