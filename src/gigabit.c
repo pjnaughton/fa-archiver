@@ -137,7 +137,7 @@ static error__t read_gigabit_block(
         };
         int frames_rx = 0;
         error = TEST_IO(frames_rx =
-                    recvmmsg(gigabit_socket, mmsghdr, to_read, 0, &timeout));
+            recvmmsg(gigabit_socket, mmsghdr, to_read, 0, &timeout));
         *timestamp = get_timestamp();
 
         if (!error)

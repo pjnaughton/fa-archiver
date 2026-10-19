@@ -114,12 +114,7 @@ static error__t do_parse_line(
     const char *string = line_buffer;
 
     /* Ignore if the line is a comment or the end of file */
-    error__t error =
-        parse_whitespace(&string, true)  ?:
-        parse_char(&string, '#')  ?:
-        parse_eos(&string);
-
-    if (!error_discard(error))
+    if (*string == '#' || *string == '\0')
         return ERROR_OK;
 
     /* A valid definition is
@@ -130,7 +125,7 @@ static error__t do_parse_line(
      * a lot more long winded than it otherwise ought to be. */
     char name[NAME_LENGTH];
     size_t ix = 0;
-    error =
+    error__t error =
         parse_alphanum_name(&string, name, NAME_LENGTH)  ?:
         parse_whitespace(&string, true)  ?:
         parse_char(&string, '=')  ?:
@@ -140,9 +135,8 @@ static error__t do_parse_line(
         parse_whitespace(&string, true)  ?:
         parse_eos(&string);
 
-    ERROR_EXTEND(error,
-            "Error parsing %s, line %d, offset %zd",
-                    file_name, line_number, string - line_buffer);
+    ERROR_EXTEND(error, "Error parsing %s, line %d, offset %zd",
+        file_name, line_number, string - line_buffer);
 
     return error ?:
         /* Perform post parse validation. */
@@ -169,18 +163,18 @@ static error__t read_one_line(
         return TEST_OK_(errno == 0,
             "Error reading file on line %d", line_number);
     }
-    else
+
+    *length_read = strlen(line_buffer);
+    ASSERT_OK(*length_read > 0);
+    if (line_buffer[*length_read - 1] == '\n')
     {
-        if (line_buffer[*length_read - 1] == '\n')
-        {
-            *length_read -= 1;
-            line_buffer[*length_read] = '\0';
-            return ERROR_OK;
-        }
-        else
-            return TEST_OK_(*length_read + 1 < line_length,
-                "Read buffer overflow on line %d", line_number);
+        *length_read -= 1;
+        line_buffer[*length_read] = '\0';
+        return ERROR_OK;
     }
+    else
+        return TEST_OK_(*length_read + 1 < line_length,
+            "Read buffer overflow on line %d", line_number);
 }
 
 
@@ -215,8 +209,8 @@ error__t config_parse_file(
     const char *file_name,
     const struct config_entry *config_table, size_t config_size)
 {
-    FILE *input = fopen(file_name, "r");
-    error__t error = TEST_OK_(input,
+    FILE *input;
+    error__t error = TEST_IO_(input = fopen(file_name, "r"),
         "Unable to open config file \"%s\"", file_name);
 
     if (error)

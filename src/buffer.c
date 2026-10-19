@@ -171,7 +171,8 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
         while (reader->running  &&
                reader->index_out == buffer->index_in  &&
                (reader->gap_reported  ||  !frame_info->gap)  &&
-               pwait_timeout(&buffer->mutex, &buffer->signal, &timeout, CLOCK_MONOTONIC))
+               pwait_timeout(
+                    &buffer->mutex, &buffer->signal, &timeout, CLOCK_MONOTONIC))
             ;
 
         if (!reader->running || (frame_info->gap  &&  !reader->gap_reported))
@@ -355,8 +356,8 @@ error__t create_buffer(
      * disk with direct I/O. */
     (*buffer)->frame_buffer = valloc(block_count * block_size);
     (*buffer)->frame_info = calloc(block_count, sizeof(struct frame_info));
-    ASSERT_OK(pthread_mutex_init(&(*buffer)->mutex, NULL));
-    ASSERT_OK(pthread_cond_init(&(*buffer)->signal, NULL));
+    ASSERT_PTHREAD(pthread_mutex_init(&(*buffer)->mutex, NULL));
+    ASSERT_PTHREAD(pthread_cond_init(&(*buffer)->signal, NULL));
     (*buffer)->index_in = 0;
     (*buffer)->write_blocked = false;
     (*buffer)->cycle_count = 0;

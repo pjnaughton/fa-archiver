@@ -94,6 +94,8 @@ static unsigned int buffer_blocks = BUFFER_BLOCKS;
 static int server_socket = 8888;
 /* Socket of the incoming fa-data stream */
 static int gigabit_port = 2048;
+/* Socket used for a debug UDP sniffer */
+static unsigned int debug_port = 8000;
 /* Decimation configuration file. */
 static const char *decimation_config = NULL;
 /* File from which to load list of FA ids. */
@@ -104,6 +106,7 @@ static enum sniffer_source {
     SNIFFER_DEVICE,         // Standard sniffer device /dev/fa_sniffer0 etc
     SNIFFER_REPLAY,         // Replay sniffer data from file
     SNIFFER_GIGABIT,        // Gigabit ethernet (Libera grouping) data source
+    SNIFFER_UDP,          // Mock the sniffer device to a UDP port
     SNIFFER_NONE,           // No data source
 } sniffer_source = SNIFFER_UNSET;
 /* If set enables extra socket server commands for debug control. */
@@ -145,7 +148,10 @@ static void usage(void)
 "    -X   Enable extra commands (debug only)\n"
 "    -R   Set SO_REUSEADDR on listening socket, debug use only\n"
 "    -G   Use gigabit ethernet as data source\n"
-"    -S:  Specify the gigabit ethernet data source socket (default 2048)\n"
+"    -U   Use network as data source (Specify port using -S)\n"
+"    -S:  If -G set: Specify the gigabit ethernet data source socket"
+"(default 2048)\n"
+"         If -U set: Specify the UDP data source port (default 8000)\n"
 "    -N   Run without data source, archive effectively read-only\n"
         , argv0, buffer_blocks);
 }
@@ -172,7 +178,7 @@ static error__t process_options(int *argc, char ***argv)
     error__t error = ERROR_OK;
     while (!error)
     {
-        switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:E:B:XRGS:N"))
+        switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:E:B:XRUGS:N"))
         {
             case 'h':   usage();                                       exit(0);
             case 'c':   decimation_config = optarg;                    break;
@@ -187,11 +193,12 @@ static error__t process_options(int *argc, char ***argv)
             case 'R':   reuseaddr = true;                              break;
             case 'B':   server_bind_address = optarg;                  break;
             case 'd':   fa_sniffer_device = optarg;
-                        error = set_sniffer_source(SNIFFER_DEVICE);    break;
+                error = set_sniffer_source(SNIFFER_DEVICE);            break;
             case 'F':   fa_sniffer_device = optarg;
-                        error = set_sniffer_source(SNIFFER_REPLAY);    break;
+                error = set_sniffer_source(SNIFFER_REPLAY);            break;
             case 'G':   error = set_sniffer_source(SNIFFER_GIGABIT);   break;
             case 'N':   error = set_sniffer_source(SNIFFER_NONE);      break;
+            case 'U':   error = set_sniffer_source(SNIFFER_UDP);       break;
             case 'E':
                 error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
                     "Event code id");
@@ -206,7 +213,7 @@ static error__t process_options(int *argc, char ***argv)
                 break;
             case 'S':
                 error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
-                    "Input data socket");
+                    "Input data socket")  ?: DO(debug_port = events_fa_id);
                 break;
             default:
                 error = FAIL_("Try `%s -h` for usage\n", argv0);
@@ -301,15 +308,18 @@ static error__t initialise_sniffer(
         case SNIFFER_UNSET:
         case SNIFFER_DEVICE:
              error = initialise_sniffer_device(
-                        fa_sniffer_device, fa_entry_count, &sniffer_context);
+                fa_sniffer_device, fa_entry_count, &sniffer_context);
             break;
         case SNIFFER_REPLAY:
             error = initialise_replay(
-                        fa_sniffer_device, fa_entry_count, &sniffer_context);
+                fa_sniffer_device, fa_entry_count, &sniffer_context);
             break;
         case SNIFFER_GIGABIT:
             error = initialise_gigabit(
-                        fa_entry_count, gigabit_port, &sniffer_context);
+                fa_entry_count, gigabit_port, &sniffer_context);
+            break;
+        case SNIFFER_UDP:
+            error = initialise_udp_sniffer(debug_port, &sniffer_context);
             break;
         case SNIFFER_NONE:
             error = initialise_empty_sniffer(&sniffer_context);
@@ -428,5 +438,5 @@ int main(int argc, char **argv)
                 &exit_thread, NULL, run_command_loop, NULL)))  ?:
         DO(run_archiver());
 
-    return error ? 1 : 0;
+    return !error_report(error);
 }
