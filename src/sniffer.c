@@ -302,7 +302,7 @@ static const struct sniffer_context debug_sniffer = {
 
 
 error__t initialise_udp_sniffer(
-    const unsigned int port, const struct sniffer_context **context)
+    const int port, const struct sniffer_context **context)
 {
     struct sockaddr_in sin = {
         .sin_family = AF_INET,

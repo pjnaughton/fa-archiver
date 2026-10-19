@@ -46,11 +46,12 @@ unsigned int bpm_count;
 /* Advances deadline by 100 us so that we can send packets at 10kHz. */
 static void advance_deadline(struct timespec *deadline)
 {
-    deadline->tv_nsec += 100 * NS_US;    // 100 us
+    if (UINT32_MAX - deadline->tv_nsec > (long) 100 * NS_US)
+        deadline->tv_nsec += (long) 100 * NS_US;    // 100 us
     if (deadline->tv_nsec >= NS_S)
     {
-        deadline->tv_sec += 1;
         deadline->tv_nsec -= NS_S;
+        deadline->tv_sec += 1;
     }
 }
 
@@ -236,5 +237,5 @@ int main(int argc, char *argv[])
     else
         error = send_message();
 
-    return error_report(error) ? 1 : 0;
+    return error_report(error);
 }

@@ -438,5 +438,5 @@ int main(int argc, char **argv)
                 &exit_thread, NULL, run_command_loop, NULL)))  ?:
         DO(run_archiver());
 
-    return !error_report(error);
+    return error_report(error);
 }

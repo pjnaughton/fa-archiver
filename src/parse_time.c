@@ -1,4 +1,5 @@
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,11 +28,11 @@ error__t parse_nanoseconds(const char **string, long *nsec)
          * integer nanoseconds, but want it to behave as if it was a decimal
          * fraction -- so need to count number of digits parsed and fixup
          * afterwards! */
-        char *end;
-        *nsec = (long) strtoul(*string, &end, 10);
-        ssize_t digits = end - *string;
-        *string = end;
-        error = TEST_OK_(digits <= 9, "Too many digits for ns");
+        uint32_t value;
+        unsigned short digits;
+        error = parse_uint32(string, &value)  ?:
+          DO(digits = (unsigned short) log10((double) value))  ?:
+          TEST_OK_(digits <= 9, "Too many digits for ns");
         while (!error && digits++ < 9)
             *nsec *= 10;
     }
