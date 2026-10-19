@@ -230,7 +230,7 @@ static bool check_underflow(
 }
 
 
-error__t release_read_block(struct reader_state *reader)
+bool release_read_block(struct reader_state *reader)
 {
     /* Grab consistent snapshot of current buffer position. */
     size_t index_in, cycle_count;
@@ -246,7 +246,7 @@ error__t release_read_block(struct reader_state *reader)
         reader->index_out = advance_index(buffer, reader->index_out);
         if (reader->index_out == 0)
             reader->cycle_count += 1;
-        return ERROR_OK;
+        return true;
     }
     else
     {
@@ -356,7 +356,7 @@ error__t create_buffer(
     (*buffer)->frame_buffer = valloc(block_count * block_size);
     (*buffer)->frame_info = calloc(block_count, sizeof(struct frame_info));
     ASSERT_PTHREAD(pthread_mutex_init(&(*buffer)->mutex, NULL));
-    ASSERT_PTHREAD(pthread_cond_init(&(*buffer)->signal, NULL));
+    pwait_initialise(&(*buffer)->signal);
     (*buffer)->index_in = 0;
     (*buffer)->write_blocked = false;
     (*buffer)->cycle_count = 0;

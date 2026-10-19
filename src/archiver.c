@@ -95,7 +95,7 @@ static int server_socket = 8888;
 /* Socket of the incoming fa-data stream */
 static int gigabit_port = 2048;
 /* Socket used for a debug UDP sniffer */
-static unsigned int debug_port = 8000;
+static int debug_port = 8000;
 /* Decimation configuration file. */
 static const char *decimation_config = NULL;
 /* File from which to load list of FA ids. */
@@ -213,7 +213,7 @@ static error__t process_options(int *argc, char ***argv)
                 break;
             case 'S':
                 error = ERROR_EXTEND(DO_PARSE(parse_int, optarg, &gigabit_port),
-                    "Input data socket")  ?: DO(debug_port = events_fa_id);
+                    "Input data socket")  ?: DO(debug_port = gigabit_port);
                 break;
             default:
                 error = FAIL_("Try `%s -h` for usage\n", argv0);

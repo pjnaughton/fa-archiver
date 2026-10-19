@@ -92,7 +92,7 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp);
  * overwritten while locked due to reader underrun; however, if the reader was
  * opened with reserved_reader set this is guaranteed not to happen.  Only
  * call if non-NULL value returned by get_read_block(). */
-error__t release_read_block(struct reader_state *reader);
+bool release_read_block(struct reader_state *reader);
 /* Interrupts the reader, interruping any waits in release_read_block() and
  * forcing further calls to get_read_block() to immediately return NULL. */
 void interrupt_reader(struct reader_state *reader);
