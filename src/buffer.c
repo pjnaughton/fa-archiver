@@ -163,9 +163,9 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
     {
         struct frame_info *frame_info = &buffer->frame_info[reader->index_out];
         /* Wait until one of the following conditions is satisfied:
-         *  1. We're stopped by setting running to false
-         *  2. The out and in indexes don't coincide
-         *  3. We haven't reported a gap yet and the new frame starts a new gap. */
+         * 1. We're stopped by setting running to false
+         * 2. The out and in indexes don't coincide
+         * 3. We haven't reported a gap yet and the new frame starts a new gap*/
         struct timespec timeout = {.tv_sec = 2};
         while (reader->running  &&
                reader->index_out == buffer->index_in  &&

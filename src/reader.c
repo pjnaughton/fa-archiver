@@ -476,7 +476,9 @@ static error__t transfer_data(
 
 
 static error__t read_data(
-    struct buffered_file *file, const char *client_name, const struct read_parse *parse)
+    struct buffered_file *file,
+    const char *client_name,
+    const struct read_parse *parse)
 {
     unsigned int ix_block, offset;      // Index of first point to send
     struct iter_mask iter = { 0 };      // List of IDs to read

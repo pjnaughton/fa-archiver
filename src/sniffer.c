@@ -265,11 +265,32 @@ error__t initialise_empty_sniffer(const struct sniffer_context** context)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Debug Sniffer */
 
-#define DEBUG_SOCK_LENGTH 1024
-
 int debug_sock;
+int udp_port;
 
-static error__t reset_debug_sniffer(void) { return ERROR_OK; }
+static error__t open_udp_socket(void)
+{
+    struct sockaddr_in sin = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = INADDR_ANY,
+        .sin_port = (uint16_t) htons((uint16_t) udp_port)
+    };
+
+    return
+        TEST_IO(debug_sock = socket(PF_INET, SOCK_DGRAM, 0))  ?:
+        TEST_IO_(bind(debug_sock, (struct sockaddr *) &sin, sizeof(sin)),
+            "Unable to bind to server socket")  ?:
+        DO(log_message("Binded to port %d", udp_port));
+}
+
+static error__t reset_debug_sniffer(void)
+{
+    return
+        TEST_IO(close(debug_sock))  ?:
+        open_udp_socket();
+}
+
+
 static error__t read_debug_sniffer(
     struct fa_row *rows, size_t length, uint64_t *timestamp)
 {
@@ -279,7 +300,7 @@ static error__t read_debug_sniffer(
         ssize_t rx;
         error__t error = TEST_IO_(
             rx = recv(debug_sock, buffer, length, MSG_DONTWAIT),
-            "Failed reading from \"%s\"", fa_sniffer_device);
+            "Failed reading from socket");
         if (error)
             return error;
 
@@ -304,22 +325,9 @@ static const struct sniffer_context debug_sniffer = {
 error__t initialise_udp_sniffer(
     const int port, const struct sniffer_context **context)
 {
-    struct sockaddr_in sin = {
-        .sin_family = AF_INET,
-        .sin_addr.s_addr = INADDR_ANY,
-        .sin_port = (uint16_t) htons((uint16_t) port)
-    };
-
-    error__t error =
-        TEST_IO(debug_sock = socket(PF_INET, SOCK_DGRAM, 0))  ?:
-        TEST_IO_(bind(debug_sock, (struct sockaddr *) &sin, sizeof(sin)),
-            "Unable to bind to server socket")  ?:
-        DO(log_message("Binded to port %d", port));
-    if (error)
-        return error;
-
-    *context = &debug_sniffer;
-    return ERROR_OK;
+    udp_port = port;
+    return open_udp_socket()  ?:
+        DO(*context = &debug_sniffer);
 }
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */

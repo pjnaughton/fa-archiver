@@ -255,7 +255,8 @@ error__t start_disk_writer(struct buffer *fa_buffer)
     reader = open_reader(fa_buffer, true);
     return
         TEST_PTHREAD(pthread_create(&writer_id, NULL, writer_thread, NULL))  ?:
-        TEST_PTHREAD(pthread_create(&transform_id, NULL, transform_thread, NULL));
+        TEST_PTHREAD(
+            pthread_create(&transform_id, NULL, transform_thread, NULL));
 }
 
 

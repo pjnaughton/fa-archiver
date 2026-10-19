@@ -1,16 +1,9 @@
 
 error__t parse_datetime(const char **string, struct timespec *ts);
 
-error__t parse_date_or_time(
-    const char *format, const char *error_message,
-    const char **string, struct tm *tm, long *nsecs);
-
 /* Parses optional number of the form .nnnnnnnnn expressing a fraction of a
  * second, converts into nanoseconds, allowing up to 9 digits. */
 error__t parse_nanoseconds(const char **string, long *nsec);
-
-
-error__t parse_seconds(const char **string, struct timespec *ts);
 
 
 /* time-or-seconds = "T" date-time | "S" seconds [ "." nanoseconds ] . */

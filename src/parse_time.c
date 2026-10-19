@@ -31,8 +31,8 @@ error__t parse_nanoseconds(const char **string, long *nsec)
         uint32_t value;
         unsigned short digits;
         error = parse_uint32(string, &value)  ?:
-          DO(digits = (unsigned short) log10((double) value))  ?:
-          TEST_OK_(digits <= 9, "Too many digits for ns");
+            DO(digits = (unsigned short) log10((double) value))  ?:
+            TEST_OK_(digits <= 9, "Too many digits for ns");
         while (!error && digits++ < 9)
             *nsec *= 10;
     }
@@ -42,7 +42,7 @@ error__t parse_nanoseconds(const char **string, long *nsec)
 }
 
 
-error__t parse_date_or_time(
+static error__t parse_date_or_time(
     const char *format, const char *error_message,
     const char **string, struct tm *tm, long *nsecs)
 {
@@ -71,7 +71,7 @@ error__t parse_datetime(const char **string, struct timespec *ts)
 }
 
 
-error__t parse_seconds(const char **string, struct timespec *ts)
+static error__t parse_seconds(const char **string, struct timespec *ts)
 {
     int sec;
     return

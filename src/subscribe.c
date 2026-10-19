@@ -81,7 +81,8 @@ struct subscribe_parse {
 };
 
 
-static error__t parse_options(const char **string, struct subscribe_parse *parse)
+static error__t parse_options(
+    const char **string, struct subscribe_parse *parse)
 {
     parse->send_timestamp =
         read_char(string, 'T') ?    //        "TE"          "T"             ""

@@ -329,26 +329,23 @@ static error__t parse_data_format(const char **string, enum data_format *format)
         *format = DATA_FA;
         return ERROR_OK;
     }
+    if (read_char(string, 'd'))
+        *format = DATA_D;
+    else if (read_char(string, 'D'))
+        *format = DATA_DD;
     else
-    {
-        if (read_char(string, 'd'))
-            *format = DATA_D;
-        else if (read_char(string, 'D'))
-            *format = DATA_DD;
-        else
-            return FAIL_("Invalid data format");
+        return FAIL_("Invalid data format");
 
-        if (**string == '\0')
-        {
-            data_mask = 15;         // Read all fields by default
-            return ERROR_OK;
-        }
-        else
-            return
-                parse_uint(string, &data_mask)  ?:
-                TEST_OK_(0 < data_mask  &&  data_mask <= 15,
-                    "Invalid data mask");
+    if (**string == '\0')
+    {
+        data_mask = 15;         // Read all fields by default
+        return ERROR_OK;
     }
+    else
+        return
+            parse_uint(string, &data_mask)  ?:
+            TEST_OK_(0 < data_mask  &&  data_mask <= 15,
+                "Invalid data mask");
 }
 
 
@@ -422,7 +419,7 @@ static error__t parse_opts(int *argc, char ***argv)
             case 'p':
                 error =
                     ERROR_EXTEND(DO_PARSE(parse_int, optarg, &port),
-                        "Server Port");
+                    "Server Port");
                 break;
             case 'f':
                 error = ERROR_EXTEND(
@@ -455,7 +452,8 @@ static error__t parse_samples(const char *string, uint64_t *result)
         if (seconds)
         {
             long nsec;
-            error = parse_nanoseconds(&string, &nsec)  ?:  parse_char(&string, 's');
+            error = parse_nanoseconds(&string, &nsec)  ?:
+                parse_char(&string, 's');
             duration += 1e-9 * (double) nsec;
         }
         else
@@ -873,7 +871,8 @@ static void convert_timestamps(
     }
 }
 
-static error__t write_timestamps(unsigned int frames_written, time_t local_offset)
+static error__t write_timestamps(
+    unsigned int frames_written, time_t local_offset)
 {
     /* Prepare timestamp conversion.  First we need to compute the starting
      * timestamp and day_zero and then from this the timestamp offset used in
@@ -1008,5 +1007,5 @@ int main(int argc, char **argv)
 
         initialise_signal()  ?:
         capture_and_save(stream);
-    return error_report(error) ? 1 : 0;
+    return error_report(error);
 }

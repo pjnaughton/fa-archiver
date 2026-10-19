@@ -165,13 +165,6 @@ static error__t set_sniffer_source(enum sniffer_source source)
         DO(sniffer_source = source);
 }
 
-static error__t parse_event_id(const char *arg, unsigned int *fa_id)
-{
-    return
-        parse_uint(&arg, fa_id)  ?:
-        parse_eos(&arg);
-}
-
 static error__t process_options(int *argc, char ***argv)
 {
     argv0 = (*argv)[0];
@@ -200,20 +193,21 @@ static error__t process_options(int *argc, char ***argv)
             case 'N':   error = set_sniffer_source(SNIFFER_NONE);      break;
             case 'U':   error = set_sniffer_source(SNIFFER_UDP);       break;
             case 'E':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
-                    "Event code id");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint, optarg, &events_fa_id), "Event code id");
                 break;
             case 'b':
-                error = ERROR_EXTEND(DO_PARSE(parse_uint, optarg, &buffer_blocks),
-                    "buffer blocks");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint, optarg, &buffer_blocks), "buffer blocks");
                 break;
             case 's':
-                error = ERROR_EXTEND(DO_PARSE(parse_int, optarg, &server_socket),
-                    "Server socket");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_int, optarg, &server_socket), "Server socket");
                 break;
             case 'S':
-                error = ERROR_EXTEND(DO_PARSE(parse_int, optarg, &gigabit_port),
-                    "Input data socket")  ?: DO(debug_port = gigabit_port);
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_int, optarg, &gigabit_port), "Input data socket")  ?:
+                    DO(debug_port = gigabit_port);
                 break;
             default:
                 error = FAIL_("Try `%s -h` for usage\n", argv0);
@@ -307,7 +301,7 @@ static error__t initialise_sniffer(
     {
         case SNIFFER_UNSET:
         case SNIFFER_DEVICE:
-             error = initialise_sniffer_device(
+            error = initialise_sniffer_device(
                 fa_sniffer_device, fa_entry_count, &sniffer_context);
             break;
         case SNIFFER_REPLAY:
