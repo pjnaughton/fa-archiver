@@ -204,15 +204,15 @@ static error__t process_options(int *argc, char ***argv)
                     "Event code id");
                 break;
             case 'b':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(DO_PARSE(parse_uint, optarg, &buffer_blocks),
                     "buffer blocks");
                 break;
             case 's':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(DO_PARSE(parse_int, optarg, &server_socket),
                     "Server socket");
                 break;
             case 'S':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
+                error = ERROR_EXTEND(DO_PARSE(parse_int, optarg, &gigabit_port),
                     "Input data socket")  ?: DO(debug_port = events_fa_id);
                 break;
             default:
@@ -325,7 +325,7 @@ static error__t initialise_sniffer(
             error = initialise_empty_sniffer(&sniffer_context);
             break;
     }
-    if (!error)
+    if (!error && sniffer_context)
         configure_sniffer(fa_block_buffer, sniffer_context);
 
     return error;

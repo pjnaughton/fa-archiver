@@ -26,6 +26,7 @@ include $(C_UTILS)/Makefile.extra # Optional
 CFLAGS_clang += -Wstrict-overflow=5
 CFLAGS_clang += -Wmost
 
+CFLAGS += -O3
 CFLAGS += -msse
 CFLAGS += -msse2
 CFLAGS_cc += -mfpmath=sse

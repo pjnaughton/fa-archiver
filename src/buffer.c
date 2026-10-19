@@ -29,7 +29,6 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-#include <bits/time.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
