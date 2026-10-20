@@ -41,7 +41,7 @@ PYTHON_BUILD_DIR = $(BUILD_DIR)/python
 COVERITY_BUILD_DIR = $(BUILD_DIR)/coverity
 
 VPATH_BUILD = \
-    $(MAKE) VPATH=$(CURDIR)/$1 TOP=$(TOP) srcdir=$(CURDIR)/$1 \
+    VPATH=$(CURDIR)/$1 $(MAKE) TOP=$(TOP) srcdir=$(CURDIR)/$1 \
         -C $2 -f $(CURDIR)/$1/Makefile
 BIN_BUILD = \
     $(call VPATH_BUILD,src,$(BIN_BUILD_DIR)) DEVICE_DIR=$(DEVICE_DIR)

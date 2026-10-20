@@ -4,7 +4,7 @@ ifndef TOP
 $(error Do not call this make file directly)
 endif
 
-override VPATH += $(DEVICE_DIR)
+VPATH += $(DEVICE_DIR)
 
 CC_NAME = $(shell $(CC) --version | sed 's/ .*//;q')
 CC_VERSION = $(shell $(CC) --version | sed -r 's/[^ ]* [^ ]* ([^ ]*) .*/\1/;q')
@@ -54,6 +54,8 @@ BUILD = archiver prepare capture testnetwork
 COMMON_SRCS += mask.c               # BPM capture mask support
 COMMON_SRCS += $(notdir $(wildcard $(C_UTILS)/*.c))
 
+VPATH += $(C_UTILS)
+
 # FA sniffer archiver
 archiver_SRCS += archiver.c         # Command line interface to archiver
 archiver_SRCS += buffer.c           # Ring buffer for data capture
@@ -83,16 +85,11 @@ capture_SRCS += matlab.c            # Matlab header support
 
 testnetwork_SRCS += testnetwork.c
 
-# Build base-c-utils in BUILD_DIR
-%.o: $(C_UTILS)/%.c
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
-
-
 BUILD_NAMES = $(patsubst %,$(PROGRAM_PREFIX)%,$(BUILD))
 default: $(BUILD_NAMES) check_alignment
 
 define expand_build
-$(PROGRAM_PREFIX)$(target): $(C_UTILS_OBJS) $(COMMON_SRCS:.c=.o) $($(target)_SRCS:.c=.o)
+$(PROGRAM_PREFIX)$(target): $(COMMON_SRCS:.c=.o) $($(target)_SRCS:.c=.o)
 	$$(LINK.o) $$^ $$(LOADLIBES) $$(LDFLAGS) $$(LDLIBS) -o $$@
 endef
 $(foreach target,$(BUILD),$(eval $(expand_build)))
