@@ -219,6 +219,7 @@ error__t config_parse_file(
     /* Array of seen flags for each configuration entry, used to ensure that
      * every needed configuration setting is set. */
     bool seen[config_size];
+    memset(seen, 0, config_size);
 
     /* Process each line in the file. */
     bool eof = false;
