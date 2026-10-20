@@ -93,9 +93,7 @@ static unsigned int buffer_blocks = BUFFER_BLOCKS;
 /* Socket used for serving remote connections. */
 static int server_socket = 8888;
 /* Socket of the incoming fa-data stream */
-static int gigabit_port = 2048;
-/* Socket used for a debug UDP sniffer */
-static int debug_port = 8000;
+static int network_port = 2048;
 /* Decimation configuration file. */
 static const char *decimation_config = NULL;
 /* File from which to load list of FA ids. */
@@ -149,9 +147,7 @@ static void usage(void)
 "    -R   Set SO_REUSEADDR on listening socket, debug use only\n"
 "    -G   Use gigabit ethernet as data source\n"
 "    -U   Use network as data source (Specify port using -S)\n"
-"    -S:  If -G set: Specify the gigabit ethernet data source socket"
-"(default 2048)\n"
-"         If -U set: Specify the UDP data source port (default 8000)\n"
+"    -S:  If -G|U set: Specify the data source socket (default 2048)\n"
 "    -N   Run without data source, archive effectively read-only\n"
         , argv0, buffer_blocks);
 }
@@ -206,8 +202,7 @@ static error__t process_options(int *argc, char ***argv)
                 break;
             case 'S':
                 error = ERROR_EXTEND(DO_PARSE(
-                    parse_int, optarg, &gigabit_port), "Input data socket")  ?:
-                    DO(debug_port = gigabit_port);
+                    parse_int, optarg, &network_port), "Input data socket");
                 break;
             default:
                 error = FAIL_("Try `%s -h` for usage\n", argv0);
@@ -310,10 +305,10 @@ static error__t initialise_sniffer(
             break;
         case SNIFFER_GIGABIT:
             error = initialise_gigabit(
-                fa_entry_count, gigabit_port, &sniffer_context);
+                fa_entry_count, network_port, &sniffer_context);
             break;
         case SNIFFER_UDP:
-            error = initialise_udp_sniffer(debug_port, &sniffer_context);
+            error = initialise_udp_sniffer(network_port, &sniffer_context);
             break;
         case SNIFFER_NONE:
             error = initialise_empty_sniffer(&sniffer_context);

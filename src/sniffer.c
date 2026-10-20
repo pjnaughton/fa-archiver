@@ -299,7 +299,7 @@ static error__t read_debug_sniffer(
     {
         ssize_t rx;
         error__t error = TEST_IO_(
-            rx = recv(debug_sock, buffer, length, MSG_DONTWAIT),
+            rx = recv(debug_sock, buffer, length, 0),
             "Failed reading from socket");
         if (error)
             return error;

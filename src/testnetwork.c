@@ -36,11 +36,11 @@ static struct channel_data channel = {};
 
 // Opts
 static const char *ip_address = NULL;
-static unsigned int port = 8080;
+static unsigned int port = 2048;
 unsigned int message_count = 0;
 
 // Args
-char conn_type;
+char packet_type;
 unsigned int bpm_count;
 
 /* Advances deadline by 100 us so that we can send packets at 10kHz. */
@@ -148,13 +148,13 @@ static error__t send_message(void)
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [options] [connection U|G] [bpm count]\n"
-"Sends network packets (Libera Groupings (G) or FA entry packets (U)) to"
-"archiver listening on <port>\n"
+"Usage: %s [options] [packet-type L|F] [bpm count]\n"
+"Sends UDP packets (Libera Groupings (L) or FA entry packets (F)) for the "
+"fa-archiver\n"
 "Options:\n"
 "    -h: Show that message\n"
 "    -i: Specify IP Address (default '127.0.0.1')\n"
-"    -p: Specify port (default 8080)\n"
+"    -p: Specify port (default 2048)\n"
 "    -m: Specify message count (Default 0, signifying continuous stream)\n"
     , argv0);
 }
@@ -162,17 +162,17 @@ static void usage(const char *argv0)
 static error__t initialise_channel_data(void)
 {
     error__t error = ERROR_OK;
-    switch (conn_type)
+    switch (packet_type)
     {
         // Gigabit Ethernet
-        case 'G':
+        case 'L':
             COMPILE_ASSERT(LIBERA_BLOCK_SIZE == 16);
             channel.prepare_payload = &prepare_libera_payload;
             channel.size = bpm_count * LIBERA_BLOCK_SIZE;
             error = TEST_IO(channel.payload = malloc(channel.size));
             break;
-        // Raw UDP packets
-        case 'U':
+        // FA Entry packets
+        case 'F':
             channel.prepare_payload = &prepare_fa_payload;
             channel.size = bpm_count * FA_ENTRY_SIZE;
             error = TEST_IO(channel.payload = malloc(channel.size));
@@ -181,7 +181,7 @@ static error__t initialise_channel_data(void)
         default:
             error = FAIL_(
                 "Invalid connection type. Must be U or G, received: '%c'",
-                 conn_type);
+                 packet_type);
     }
     return error;
 }
@@ -215,10 +215,10 @@ static error__t process_args(int argc, char *argv[])
         DO(process_options(&argc, &argv))  ?:
         TEST_OK_(argc == 2, "Incorrect number of arguments")  ?:
 
-        DO(conn_type = *argv[0]) ?:
+        DO(packet_type = *argv[0]) ?:
         ERROR_EXTEND(DO_PARSE(parse_uint, argv[1], &bpm_count),
             "BPM count")  ?:
-        IF(conn_type == 'G',
+        IF(packet_type == 'L',
             TEST_OK_(0 < bpm_count  &&
                 bpm_count <= LIBERAS_PER_DATAGRAM,
                 "Invalid number of bpms"))  ?:

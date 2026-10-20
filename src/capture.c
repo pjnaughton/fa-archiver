@@ -428,6 +428,7 @@ static error__t parse_opts(int *argc, char ***argv)
                 break;
             default:
                 error = FAIL_("Try `capture -h` for usage\n");
+                return error;
                 break;
             case -1:
                 *argc -= optind;
