@@ -545,7 +545,7 @@ static void *run_server(void *context)
 
     int scon;
     pthread_t thread;
-    while (TEST_IO(scon = accept(sock, NULL, NULL)))
+    while (!TEST_IO(scon = accept(sock, NULL, NULL)))
         IGNORE(TEST_PTHREAD(pthread_create(&thread, &attr,
             process_connection, (void *) (intptr_t)scon)));
     return NULL;
