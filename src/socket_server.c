@@ -511,16 +511,18 @@ static void *process_connection(void *context)
      char line[MAX_LINE_SIZE];
      error__t error =
         set_socket_cork(client->name, true)  ?:
-        set_socket_timeout(scon, 1, 10)  ?:
-        TEST_OK(bf_read_line(client->file, line, sizeof(line), true));
-
+        set_socket_timeout(scon, 1, 10);
+        
     if (error)
         /* Any errors seen at this stage are reported back to the client. */
         report_error(client->file, client->name, error_format(error));
     else
         /* Past this point only dispatch_command() can communicate with the
          * client, any further errors it needs to handle. */
-        dispatch_command(client, line);
+        while (bf_read_line(client->file, line, sizeof(line), true))
+            dispatch_command(client, line);
+    
+    bf_destroy_file(client->file);
 
     /* Uncork the socket before closing to ensure any remaining data is sent.
      * It seems that if we close the socket with cork enabled and unread
