@@ -428,9 +428,10 @@ error__t start_decimation(void)
 void terminate_decimation(void)
 {
     log_message("Closing decimation");
-    ASSERT_PTHREAD(pthread_cancel(decimate_id));
     running = false;
-    interrupt_reader(reader);
+    /* Wait until the decimate thread has cleaned up and terminated. Ensures the
+     * buffer's mutex is not left hanging so the reader can close correctly. */
     ASSERT_PTHREAD(pthread_join(decimate_id, NULL));
+    interrupt_reader(reader);
     close_reader(reader);
 }

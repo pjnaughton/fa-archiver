@@ -85,7 +85,6 @@ struct buffer
     struct reader_state *reserved_reader;
 };
 
-
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Miscellaneous support routines.                                           */
 
@@ -143,13 +142,11 @@ struct reader_state *open_reader(struct buffer *buffer, bool reserved_reader)
 void close_reader(struct reader_state *reader)
 {
     struct buffer *buffer = reader->buffer;
-
     WITH_MUTEX(buffer->mutex)
     {
         if (buffer->reserved_reader == reader)
             buffer->reserved_reader = NULL;
     }
-
     free(reader);
 }
 
@@ -173,7 +170,6 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
                pwait_timeout(
                     &buffer->mutex, &buffer->signal, &timeout, CLOCK_MONOTONIC))
             ;
-
         if (!reader->running || (frame_info->gap  &&  !reader->gap_reported))
             block = NULL;
         else if (reader->index_out == buffer->index_in)
@@ -189,7 +185,6 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
             if (timestamp)
                 *timestamp = frame_info->timestamp;
         }
-
     }
 
     reader->gap_reported = block == NULL;
@@ -317,7 +312,6 @@ bool buffer_write_enabled(struct buffer *buffer)
 {
     return !buffer->write_blocked;
 }
-
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 

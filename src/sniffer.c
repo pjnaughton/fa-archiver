@@ -60,16 +60,19 @@ static struct buffer *fa_block_buffer;
 /* This will be initialised with the appropriate context to use. */
 static const struct sniffer_context *sniffer_context;
 
+static bool running;
 
 static void *sniffer_thread(void *context)
 {
     const size_t fa_block_size = buffer_block_size(fa_block_buffer);
     bool in_gap = false;            // Only report gap once
-    while (true)
+    while (running)
     {
         bool sniffer_ok = true;
         while (sniffer_ok)
         {
+            if (!running)
+                break;
             void *buffer = get_write_block(fa_block_buffer);
             uint64_t timestamp;
             sniffer_ok = !error_report(sniffer_context->read(
@@ -108,6 +111,8 @@ static void *sniffer_thread(void *context)
 
         /* Pause before retrying.  Ideally should poll sniffer card for
          * active network here. */
+        if (!running)
+            break;
         sleep(1);
         IGNORE(sniffer_context->reset());
     }
@@ -345,6 +350,7 @@ void configure_sniffer(
 error__t start_sniffer(bool boost_priority)
 {
     pthread_attr_t attr;
+    running = true;
     return
         TEST_PTHREAD(pthread_attr_init(&attr))  ?:
         IF(boost_priority,
@@ -364,7 +370,7 @@ error__t start_sniffer(bool boost_priority)
 void terminate_sniffer(void)
 {
     log_message("Waiting for sniffer...");
-    pthread_cancel(sniffer_id);     // Ignore complaint if already halted
+    running = false;
     ASSERT_PTHREAD(pthread_join(sniffer_id, NULL));
     log_message("done");
 }
