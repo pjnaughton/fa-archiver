@@ -180,7 +180,7 @@ static error__t initialise_channel_data(void)
 
         default:
             error = FAIL_(
-                "Invalid connection type. Must be U or G, received: '%c'",
+                "Invalid connection type. Must be L or F, received: '%c'",
                  packet_type);
     }
     return error;
