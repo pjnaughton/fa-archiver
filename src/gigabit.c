@@ -62,8 +62,8 @@
 #define TIMEOUT_NSECS   (1000 * TIMEOUT_USECS)
 
 
-static uint16_t gigabit_port;
-static int gigabit_socket;
+static uint16_t network_port;
+static int network_socket;
 static size_t fa_frame_size;
 
 static struct libera_payload payload_buffer[BUFFER_COUNT][LIBERAS_PER_DATAGRAM];
@@ -137,7 +137,7 @@ static error__t read_gigabit_block(
         };
         int frames_rx = 0;
         error = TEST_IO(frames_rx =
-            recvmmsg(gigabit_socket, mmsghdr, to_read, 0, &timeout));
+            recvmmsg(network_socket, mmsghdr, to_read, 0, &timeout));
         *timestamp = get_timestamp();
 
         if (!error)
@@ -163,26 +163,26 @@ static error__t open_gigabit_socket(void)
     struct sockaddr_in skaddr = {
         .sin_family = AF_INET,
         .sin_addr.s_addr = htonl(INADDR_ANY),
-        .sin_port = htons(gigabit_port),
+        .sin_port = htons(network_port),
     };
     struct timeval rx_timeout = {
         .tv_sec = TIMEOUT_SECS,
         .tv_usec = TIMEOUT_USECS,
     };
     return
-        TEST_IO(gigabit_socket = socket(PF_INET, SOCK_DGRAM, 0))  ?:
+        TEST_IO(network_socket = socket(PF_INET, SOCK_DGRAM, 0))  ?:
         TEST_IO(setsockopt(
-            gigabit_socket, SOL_SOCKET, SO_RCVTIMEO,
+            network_socket, SOL_SOCKET, SO_RCVTIMEO,
             &rx_timeout, sizeof(rx_timeout)))  ?:
         TEST_IO(bind(
-            gigabit_socket, (struct sockaddr *) &skaddr, sizeof(skaddr)));
+            network_socket, (struct sockaddr *) &skaddr, sizeof(skaddr)));
 }
 
 
 static error__t reset_gigabit(void)
 {
     return
-        TEST_IO(close(gigabit_socket))  ?:
+        TEST_IO(close(network_socket))  ?:
         open_gigabit_socket();
 }
 
@@ -210,10 +210,11 @@ static const struct sniffer_context sniffer_gigabit = {
 
 
 error__t initialise_gigabit(
-    unsigned int fa_entry_count, int port, const struct sniffer_context **context)
+    unsigned int fa_entry_count, int port,
+    const struct sniffer_context **context)
 {
     fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
-    gigabit_port = (uint16_t) port;
+    network_port = (uint16_t) port;
 
     log_message("Data capturing from port %d", gigabit_port);
     error__t error =
@@ -221,8 +222,81 @@ error__t initialise_gigabit(
             "FA capture count too small")  ?:
         DO(prepare_gigabit_buffers())  ?:
         open_gigabit_socket();
+        open_gigabit_socket()  ?:
+        DO(*context = &sniffer_gigabit);
+}
 
-    if (!error)
-        *context = &sniffer_gigabit;
-    return error;
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+/* UDP Sniffer */
+
+static error__t open_udp_socket(void)
+{
+    struct sockaddr_in sin = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = INADDR_ANY,
+        .sin_port = (uint16_t) htons((uint16_t) network_port)
+    };
+
+    return
+        TEST_IO(network_socket = socket(PF_INET, SOCK_DGRAM, 0))  ?:
+        TEST_IO_(bind(network_socket, (struct sockaddr *) &sin, sizeof(sin)),
+            "Unable to bind to server socket")  ?:
+        DO(log_message("Binded to port %d", network_port));
+}
+
+static error__t reset_udp_sniffer(void)
+{
+    return
+        TEST_IO(close(network_socket))  ?:
+        open_udp_socket();
+}
+
+
+static error__t read_udp_sniffer(
+    struct fa_row *rows, size_t length, uint64_t *timestamp)
+{
+    void *buffer = rows;
+    while (length > 0)
+    {
+        ssize_t rx;
+        error__t error = TEST_IO_(
+            rx = recv(network_socket, buffer, length, 0),
+            "Failed reading from socket");
+        if (error)
+            return error;
+
+        length -= (size_t) rx;
+        buffer += (size_t) rx;
+    }
+    return ERROR_OK;
+}
+
+
+static error__t status_udp_sniffer(struct fa_status *status)
+{
+    errno = 0;
+    return FAIL_("Read status not suppported for UDP");
+}
+
+static error__t interrupt_udp(void)
+{
+    errno = 0;
+    return FAIL_("Interrupt not suppported for UDP");
+}
+
+
+static const struct sniffer_context debug_sniffer = {
+    .read = read_udp_sniffer,
+    .interrupt = interrupt_udp,
+    .reset = reset_udp_sniffer,
+    .status = status_udp_sniffer
+};
+
+
+error__t initialise_udp_sniffer(
+    const int port, const struct sniffer_context **context)
+{
+    network_port = (uint16_t) port;
+    return open_udp_socket()  ?:
+        DO(*context = &debug_sniffer);
 }

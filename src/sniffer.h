@@ -42,9 +42,6 @@ error__t initialise_sniffer_device(
     const struct sniffer_context **context);
 error__t initialise_empty_sniffer(const struct sniffer_context **context);
 
-error__t initialise_udp_sniffer(
-    const int port, const struct sniffer_context **context);
-
 struct buffer;
 void configure_sniffer(
     struct buffer *buffer, const struct sniffer_context *sniffer_context);

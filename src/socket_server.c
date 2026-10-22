@@ -79,7 +79,6 @@ struct client_info
 static struct client_info *add_client(int sock)
 {
     struct client_info *client = calloc(1, sizeof(struct client_info));
-    client->file = bf_create_file(sock, MAX_LINE_SIZE, MAX_LINE_SIZE);
     client->sock = sock;
     clock_gettime(CLOCK_REALTIME, &client->ts);
     WITH_MUTEX(client_mutex)
@@ -500,6 +499,7 @@ static void *process_connection(void *context)
 {
     int scon = (int)(intptr_t) context;
     struct client_info *client = add_client(scon);
+    client->file = bf_create_file(scon, MAX_LINE_SIZE, MAX_LINE_SIZE);
 
     /* Retrieve client address so we can log all messages associated with this
      * client with the appropriate address. */
@@ -512,7 +512,7 @@ static void *process_connection(void *context)
      error__t error =
         set_socket_cork(client->name, true)  ?:
         set_socket_timeout(scon, 1, 10);
-        
+
     if (error)
         /* Any errors seen at this stage are reported back to the client. */
         report_error(client->file, client->name, error_format(error));
@@ -521,7 +521,7 @@ static void *process_connection(void *context)
          * client, any further errors it needs to handle. */
         while (bf_read_line(client->file, line, sizeof(line), true))
             dispatch_command(client, line);
-    
+
     bf_destroy_file(client->file);
 
     /* Uncork the socket before closing to ensure any remaining data is sent.

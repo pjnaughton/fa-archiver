@@ -31,3 +31,7 @@
 /* Sniffer interface for gigabit ethernet. */
 error__t initialise_gigabit(
     unsigned int fa_entry_count, int port, const struct sniffer_context** context);
+
+/* Sniffer interface for UDP */
+error__t initialise_udp_sniffer(
+    const int port, const struct sniffer_context **context);
