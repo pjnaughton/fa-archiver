@@ -60,7 +60,7 @@
 #include "reader.h"
 #include "decimate.h"
 #include "replay.h"
-#include "gigabit.h"
+#include "network.h"
 
 
 #define K               1024

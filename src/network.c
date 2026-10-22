@@ -48,7 +48,7 @@
 #include "buffer.h"
 #include "libera-grouping.h"
 
-#include "gigabit.h"
+#include "network.h"
 
 
 /* This determines how much buffer space we put aside for gigabit ethernet
@@ -216,12 +216,11 @@ error__t initialise_gigabit(
     fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
     network_port = (uint16_t) port;
 
-    log_message("Data capturing from port %d", gigabit_port);
-    error__t error =
+    log_message("Data capturing from port %d", network_port);
+    return
         TEST_OK_(fa_entry_count >= LIBERAS_PER_DATAGRAM,
             "FA capture count too small")  ?:
         DO(prepare_gigabit_buffers())  ?:
-        open_gigabit_socket();
         open_gigabit_socket()  ?:
         DO(*context = &sniffer_gigabit);
 }
