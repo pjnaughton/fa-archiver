@@ -94,7 +94,8 @@ static void *sniffer_thread(void *context)
                 {
                     /* Try and pick up the reason for the failure. */
                     struct fa_status status;
-                    if (sniffer_context->status(&status))
+                    error__t error = sniffer_context->status(&status);
+                    if (!error_report(error))
                         log_message(
                             "Unable to read block: "
                             "%d, %d, 0x%x, %d, %d, %d, %d, %d",
@@ -120,7 +121,7 @@ static void *sniffer_thread(void *context)
 }
 
 
-bool get_sniffer_status(struct fa_status *status)
+error__t get_sniffer_status(struct fa_status *status)
 {
     return sniffer_context->status(status);
 }

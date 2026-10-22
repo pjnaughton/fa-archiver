@@ -308,7 +308,8 @@ static error__t initialise_sniffer(
                 fa_entry_count, network_port, &sniffer_context);
             break;
         case SNIFFER_UDP:
-            error = initialise_udp_sniffer(network_port, &sniffer_context);
+            error = initialise_udp_sniffer(
+                fa_entry_count, network_port, &sniffer_context);
             break;
         case SNIFFER_NONE:
             error = initialise_empty_sniffer(&sniffer_context);
