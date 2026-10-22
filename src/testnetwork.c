@@ -19,6 +19,7 @@
 #include "parse.h"
 
 #include "fa_sniffer.h"
+#include "network.h"
 #include "libera-grouping.h"
 
 
@@ -98,11 +99,14 @@ static void prepare_libera_payload(unsigned int step)
 
 static void prepare_fa_payload(unsigned int step)
 {
-    struct fa_entry *payload = channel.payload;
+    struct fa_packet *payload = channel.payload;
     for (size_t i = 0; i < bpm_count; i++)
-        payload[i] = (struct fa_entry) {
-            .x = (int32_t) (i * step),
-            .y = (int32_t) (-i * step)
+        payload[i] = (struct fa_packet) {
+            .id = i,
+            .data = {
+                .x = (int32_t) (i * step),
+                .y = (int32_t) (-i * step)
+            }
         };
 }
 
@@ -164,7 +168,7 @@ static error__t initialise_channel_data(void)
     error__t error = ERROR_OK;
     switch (packet_type)
     {
-        // Gigabit Ethernet
+        // Libera packets
         case 'L':
             COMPILE_ASSERT(LIBERA_BLOCK_SIZE == 16);
             channel.prepare_payload = &prepare_libera_payload;
@@ -174,7 +178,7 @@ static error__t initialise_channel_data(void)
         // FA Entry packets
         case 'F':
             channel.prepare_payload = &prepare_fa_payload;
-            channel.size = bpm_count * FA_ENTRY_SIZE;
+            channel.size = bpm_count * FA_PACKET_SIZE;
             error = TEST_IO(channel.payload = malloc(channel.size));
             break;
 

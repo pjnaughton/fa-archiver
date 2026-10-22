@@ -66,10 +66,12 @@ static uint16_t network_port;
 static int network_socket;
 static size_t fa_frame_size;
 
-static struct libera_payload payload_buffer[BUFFER_COUNT][LIBERAS_PER_DATAGRAM];
+static struct libera_payload l_payload_buffer[BUFFER_COUNT][LIBERAS_PER_DATAGRAM];
 static struct mmsghdr mmsghdr[BUFFER_COUNT];
 static struct iovec iovec[BUFFER_COUNT];
+static struct fa_packet fa_payload_buffer[BUFFER_COUNT][FA_PER_DATAGRAM];
 
+static bool running;
 
 /* In preparation for using recvmmsg we need to prepare a mmsghdr array together
  * with the associated buffers. */
@@ -84,8 +86,8 @@ static void prepare_gigabit_buffers(void)
             },
         };
         iovec[i] = (struct iovec) {
-            .iov_base = &payload_buffer[i],
-            .iov_len = sizeof(payload_buffer[i]),
+            .iov_base = &l_payload_buffer[i],
+            .iov_len = sizeof(l_payload_buffer[i]),
         };
     }
 }
@@ -107,6 +109,7 @@ static void decode_frame(
             unsigned int id = payload->status.libera_id;
             row->row[id].x = payload->x;
             row->row[id].y = payload->y;
+            // log_message("x: %d, y: %d", payload->x, payload->y);
         }
     }
 }
@@ -117,7 +120,7 @@ static void decode_frames(
 {
     for (int i = 0; i < count; i ++)
     {
-        decode_frame(payload_buffer[i], message[i].msg_len, block);
+        decode_frame(l_payload_buffer[i], message[i].msg_len, block);
         block = (void *) block + fa_frame_size;
     }
 }
@@ -128,7 +131,7 @@ static error__t read_gigabit_block(
 {
     error__t error = ERROR_OK;
     unsigned int frames = (unsigned int) (block_size / fa_frame_size);
-    while (!error  &&  frames > 0)
+    while (running && !error  &&  frames > 0)
     {
         unsigned int to_read = frames <= BUFFER_COUNT ? frames : BUFFER_COUNT;
         struct timespec timeout = {
@@ -197,6 +200,7 @@ static error__t read_gigabit_status(struct fa_status *status)
 static error__t interrupt_gigabit(void)
 {
     errno = 0;
+    running = false;
     return FAIL_("Interrupt not suppported for gigabit");
 }
 
@@ -215,6 +219,7 @@ error__t initialise_gigabit(
 {
     fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
     network_port = (uint16_t) port;
+    running = false;
 
     log_message("Data capturing from port %d", network_port);
     return
@@ -251,23 +256,90 @@ static error__t reset_udp_sniffer(void)
 }
 
 
-static error__t read_udp_sniffer(
-    struct fa_row *rows, size_t length, uint64_t *timestamp)
+/* In preparation for using recvmmsg we need to prepare a mmsghdr array together
+ * with the associated buffers. */
+static void prepare_fa_buffers(void)
 {
-    void *buffer = rows;
-    while (length > 0)
+    for (int i = 0; i < BUFFER_COUNT; i ++)
     {
-        ssize_t rx;
-        error__t error = TEST_IO_(
-            rx = recv(network_socket, buffer, length, 0),
-            "Failed reading from socket");
-        if (error)
-            return error;
-
-        length -= (size_t) rx;
-        buffer += (size_t) rx;
+        mmsghdr[i] = (struct mmsghdr) {
+            .msg_hdr = (struct msghdr) {
+                .msg_iov = &iovec[i],
+                .msg_iovlen = 1,
+            },
+        };
+        iovec[i] = (struct iovec) {
+            .iov_base = &fa_payload_buffer[i],
+            .iov_len = sizeof(fa_payload_buffer[i]),
+        };
     }
-    return ERROR_OK;
+}
+
+
+static void u_decode_frame(
+    const struct fa_packet buffer[], size_t bytes_rx,
+    struct fa_row *row)
+{
+    /* As the data can be quite sparse, zero initialise the row. */
+    memset(row, 0, fa_frame_size);
+
+    /* Decode the data */
+    for (unsigned int i = 0; i < bytes_rx / sizeof(struct fa_packet); i ++)
+    {
+        const struct fa_packet *payload = &buffer[i];
+        {
+            size_t id = payload->id;
+            row->row[id].x = payload->data.x;
+            row->row[id].y = payload->data.y;
+            // log_message("x: %d, y: %d", payload->data.x, payload->data.y);
+        }
+    }
+}
+
+
+static void u_decode_frames(
+    struct mmsghdr message[], int count, struct fa_row block[])
+{
+    for (int i = 0; i < count; i ++)
+    {
+        u_decode_frame(fa_payload_buffer[i], message[i].msg_len, block);
+        block = (void *) block + fa_frame_size;
+    }
+}
+
+
+static error__t read_udp_sniffer(
+    struct fa_row block[], size_t block_size, uint64_t *timestamp)
+{
+    error__t error = ERROR_OK;
+    unsigned int frames = (unsigned int) (block_size / fa_frame_size);
+    while (running && !error  &&  frames > 0)
+    {
+        unsigned int to_read = frames <= BUFFER_COUNT ? frames : BUFFER_COUNT;
+        struct timespec timeout = {
+            .tv_sec = TIMEOUT_SECS,
+            .tv_nsec = TIMEOUT_NSECS,
+        };
+        int frames_rx = 0;
+        error = TEST_IO(frames_rx =
+            recvmmsg(network_socket, mmsghdr, to_read, 0, &timeout));
+        *timestamp = get_timestamp();
+
+        if (!error)
+        {
+            u_decode_frames(mmsghdr, frames_rx, block);
+            frames -= (unsigned int) frames_rx;
+            block = (void *) block + (size_t) frames_rx * fa_frame_size;
+        }
+        else
+            if (errno == EAGAIN)
+            {
+                /*  Fail silently on timeout. */
+                error_discard(error);
+                error = FAIL();
+            }
+    }
+    return error;
 }
 
 
@@ -280,11 +352,12 @@ static error__t status_udp_sniffer(struct fa_status *status)
 static error__t interrupt_udp(void)
 {
     errno = 0;
+    running = false;
     return FAIL_("Interrupt not suppported for UDP");
 }
 
 
-static const struct sniffer_context debug_sniffer = {
+static const struct sniffer_context udp_sniffer = {
     .read = read_udp_sniffer,
     .interrupt = interrupt_udp,
     .reset = reset_udp_sniffer,
@@ -292,10 +365,15 @@ static const struct sniffer_context debug_sniffer = {
 };
 
 
-error__t initialise_udp_sniffer(
-    const int port, const struct sniffer_context **context)
+error__t initialise_udp_sniffer(unsigned int fa_entry_count, const int port,
+    const struct sniffer_context **context)
 {
+    fa_frame_size = fa_entry_count * FA_PACKET_SIZE;
     network_port = (uint16_t) port;
-    return open_udp_socket()  ?:
-        DO(*context = &debug_sniffer);
+
+    running = true;
+    return
+        DO(prepare_fa_buffers())?:
+        open_udp_socket()  ?:
+        DO(*context = &udp_sniffer);
 }

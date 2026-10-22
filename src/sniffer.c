@@ -303,6 +303,7 @@ void terminate_sniffer(void)
 {
     log_message("Waiting for sniffer...");
     running = false;
+    sniffer_context->interrupt();
     ASSERT_PTHREAD(pthread_join(sniffer_id, NULL));
     log_message("done");
 }
