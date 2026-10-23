@@ -42,9 +42,6 @@ struct fa_packet {
 #define FA_PER_DATAGRAM (4096 / FA_PACKET_SIZE)
 
 /* Sniffer interface for gigabit ethernet. */
-error__t initialise_gigabit(
-    unsigned int fa_entry_count, int port, const struct sniffer_context **context);
-
-/* Sniffer interface for UDP */
-error__t initialise_udp_sniffer(unsigned int fa_entry_count, const int port,
+error__t initialise_network(
+    unsigned int fa_entry_count, int port,
     const struct sniffer_context **context);

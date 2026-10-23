@@ -20,20 +20,11 @@
 
 #include "fa_sniffer.h"
 #include "network.h"
-#include "libera-grouping.h"
 
 
 #define NS_S    1000000000      // 1e9 ns per second
 #define NS_US   1000            // 1e3 ns per microsecond
 
-
-struct channel_data {
-    void (*prepare_payload) (unsigned int);
-    void *payload;
-    size_t size;
-};
-
-static struct channel_data channel = {};
 
 // Opts
 static const char *ip_address = NULL;
@@ -41,7 +32,6 @@ static unsigned int port = 2048;
 unsigned int message_count = 0;
 
 // Args
-char packet_type;
 unsigned int bpm_count;
 
 /* Advances deadline by 100 us so that we can send packets at 10kHz. */
@@ -79,27 +69,8 @@ static error__t wait_for_deadline(const struct timespec *deadline)
 }
 
 
-static void prepare_libera_payload(unsigned int step)
+static void prepare_payload(struct fa_packet payload[], unsigned int step)
 {
-    struct libera_payload *payload = channel.payload;
-    for (size_t i = 0; i < bpm_count; i ++)
-        payload[i] = (struct libera_payload) {
-            .sum = 0,
-            .x = (int32_t) (i * step),
-            .y = (int32_t) (-i * step),
-            .counter = (uint16_t) step,
-            .status = {
-                .lock_status = 1,
-                .libera_id = i & LIBERAS_ID_MASK,
-                .valid = 1,
-            },
-        };
-}
-
-
-static void prepare_fa_payload(unsigned int step)
-{
-    struct fa_packet *payload = channel.payload;
     for (size_t i = 0; i < bpm_count; i++)
         payload[i] = (struct fa_packet) {
             .id = i,
@@ -111,7 +82,8 @@ static void prepare_fa_payload(unsigned int step)
 }
 
 
-static error__t send_payload(int sock, const struct timespec *deadline)
+static error__t send_payload(
+     int sock, const struct fa_packet payload[],const struct timespec *deadline)
 {
     struct sockaddr_in skaddr = {
         .sin_family = AF_INET,
@@ -120,7 +92,7 @@ static error__t send_payload(int sock, const struct timespec *deadline)
     };
     return
         wait_for_deadline(deadline)  ?:
-        TEST_IO(sendto(sock, channel.payload, channel.size, 0,
+        TEST_IO(sendto(sock, payload, bpm_count * FA_PACKET_SIZE, 0,
             (struct sockaddr_in *) &skaddr, sizeof(skaddr)));
 }
 
@@ -132,9 +104,10 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        channel.prepare_payload(i);
+        struct fa_packet payload[FA_PER_DATAGRAM];
+        prepare_payload(payload, i);
         advance_deadline(&deadline);
-        error = send_payload(sock, &deadline);
+        error = send_payload(sock, payload, &deadline);
     }
     return error;
 }
@@ -152,44 +125,15 @@ static error__t send_message(void)
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [options] [packet-type L|F] [bpm count]\n"
-"Sends UDP packets (Libera Groupings (L) or FA entry packets (F)) for the "
-"fa-archiver\n"
+"Usage: %s [options] [bpm count]\n"
+"Sends UDP packets to the fa-archiver\n"
 "Options:\n"
-"    -h: Show that message\n"
+"    -h: Show this message\n"
 "    -i: Specify IP Address (default '127.0.0.1')\n"
 "    -p: Specify port (default 2048)\n"
 "    -m: Specify message count (Default 0, signifying continuous stream)\n"
     , argv0);
 }
-
-static error__t initialise_channel_data(void)
-{
-    error__t error = ERROR_OK;
-    switch (packet_type)
-    {
-        // Libera packets
-        case 'L':
-            COMPILE_ASSERT(LIBERA_BLOCK_SIZE == 16);
-            channel.prepare_payload = &prepare_libera_payload;
-            channel.size = bpm_count * LIBERA_BLOCK_SIZE;
-            error = TEST_IO(channel.payload = malloc(channel.size));
-            break;
-        // FA Entry packets
-        case 'F':
-            channel.prepare_payload = &prepare_fa_payload;
-            channel.size = bpm_count * FA_PACKET_SIZE;
-            error = TEST_IO(channel.payload = malloc(channel.size));
-            break;
-
-        default:
-            error = FAIL_(
-                "Invalid connection type. Must be L or F, received: '%c'",
-                 packet_type);
-    }
-    return error;
-}
-
 
 static error__t process_options(int *argc, char ***argv)
 {
@@ -217,16 +161,13 @@ static error__t process_args(int argc, char *argv[])
 {
     return
         DO(process_options(&argc, &argv))  ?:
-        TEST_OK_(argc == 2, "Incorrect number of arguments")  ?:
+        TEST_OK_(argc == 1, "Incorrect number of arguments")  ?:
 
-        DO(packet_type = *argv[0]) ?:
-        ERROR_EXTEND(DO_PARSE(parse_uint, argv[1], &bpm_count),
+        ERROR_EXTEND(DO_PARSE(parse_uint, argv[0], &bpm_count),
             "BPM count")  ?:
-        IF(packet_type == 'L',
-            TEST_OK_(0 < bpm_count  &&
-                bpm_count <= LIBERAS_PER_DATAGRAM,
-                "Invalid number of bpms"))  ?:
-        initialise_channel_data();
+        TEST_OK_(0 < bpm_count  &&
+            bpm_count <= FA_PER_DATAGRAM,
+            "Invalid number of bpms");
 }
 
 
