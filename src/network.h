@@ -32,14 +32,21 @@
  */
 
 
-struct fa_packet {
-    size_t id;
-    struct fa_entry data;
-};
+#define NUM_WORDS 64
+#define NUM_PACKETS 10
 
-#define FA_PACKET_SIZE sizeof(struct fa_packet)
+typedef struct header {
+    char data[6];
+} header;
 
-#define FA_PER_DATAGRAM (4096 / FA_PACKET_SIZE)
+struct network_packet {
+    header header;
+    uint64_t payload[NUM_WORDS * NUM_PACKETS];
+}__attribute__((packed));
+
+#define NETWORK_PACKET_SIZE sizeof(struct network_packet)
+
+#define PACKETS_PER_DATAGRAM (8192 / NETWORK_PACKET_SIZE)
 
 /* Sniffer interface for gigabit ethernet. */
 error__t initialise_network(

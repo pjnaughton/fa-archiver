@@ -51,9 +51,9 @@
 
 
 /* This determines how much buffer space we put aside for gigabit ethernet
- * capture.  At up to 4096 bytes per message (up to 256 frames, 16 bytes per BPM
- * frame), a buffer count of 256 reserves about 1MB of buffer which is fine. */
-#define BUFFER_COUNT    256
+ * capture.  At up to 5128 bytes per message, a buffer count of 256 reserves
+ * about 1MB of buffer which is fine. */
+#define MESSAGE_COUNT    256
 
 /* Timeout while waiting for gigabit ethernet. */
 #define TIMEOUT_SECS    0
@@ -65,9 +65,9 @@ static uint16_t network_port;
 static int network_socket;
 static size_t fa_frame_size;
 
-static struct fa_packet payload_buffer[BUFFER_COUNT][FA_PER_DATAGRAM];
-static struct mmsghdr mmsghdr[BUFFER_COUNT];
-static struct iovec iovec[BUFFER_COUNT];
+static struct network_packet payload_buffer[MESSAGE_COUNT];
+static struct mmsghdr mmsghdr[MESSAGE_COUNT];
+static struct iovec iovec[MESSAGE_COUNT];
 
 static bool interrupted;
 
@@ -75,7 +75,7 @@ static bool interrupted;
  * with the associated buffers. */
 static void prepare_network_buffers(void)
 {
-    for (int i = 0; i < BUFFER_COUNT; i ++)
+    for (int i = 0; i < MESSAGE_COUNT; i ++)
     {
         mmsghdr[i] = (struct mmsghdr) {
             .msg_hdr = (struct msghdr) {
@@ -91,33 +91,26 @@ static void prepare_network_buffers(void)
 }
 
 
-static void decode_frame(
-    const struct fa_packet buffer[], size_t bytes_rx,
+static void decode_message(
+    const struct network_packet buffer, size_t bytes_rx,
     struct fa_row *row)
 {
     /* As the data can be quite sparse, zero initialise the row. */
     memset(row, 0, fa_frame_size);
 
     /* Decode the data */
-    for (unsigned int i = 0; i < bytes_rx / sizeof(struct fa_packet); i ++)
-    {
-        const struct fa_packet *payload = &buffer[i];
-        {
-            size_t id = payload->id;
-            row->row[id].x = payload->data.x;
-            row->row[id].y = payload->data.y;
-            // log_message("x: %d, y: %d", payload->data.x, payload->data.y);
-        }
-    }
+    for (unsigned int i = 0; i < bytes_rx / sizeof(struct network_packet); i ++)
+        for (unsigned int j = 0; j < NUM_WORDS * NUM_PACKETS; j++)
+            log_message("0x%016lx", *(buffer.payload+j));
 }
 
 
-static void decode_frames(
+static void decode_messages(
     struct mmsghdr message[], int count, struct fa_row block[])
 {
     for (int i = 0; i < count; i ++)
     {
-        decode_frame(payload_buffer[i], message[i].msg_len, block);
+        decode_message(payload_buffer[i], message[i].msg_len, block);
         block = (void *) block + fa_frame_size;
     }
 }
@@ -151,7 +144,7 @@ static error__t read_network_block(
     unsigned int frames = (unsigned int) (block_size / fa_frame_size);
     while (!interrupted && !error  &&  frames > 0)
     {
-        unsigned int to_read = frames <= BUFFER_COUNT ? frames : BUFFER_COUNT;
+        unsigned int to_read = frames <= MESSAGE_COUNT ? frames : MESSAGE_COUNT;
         struct timespec timeout = {
             .tv_sec = TIMEOUT_SECS,
             .tv_nsec = TIMEOUT_NSECS,
@@ -163,23 +156,14 @@ static error__t read_network_block(
 
         if (!error)
         {
-            decode_frames(mmsghdr, frames_rx, block);
+            decode_messages(mmsghdr, frames_rx, block);
             frames -= (unsigned int) frames_rx;
             block = (void *) block + (size_t) frames_rx * fa_frame_size;
-        }
-        else
-        {
-            log_message("Got error");
-            if (errno == EAGAIN)
-            {
-                /*  Fail silently on timeout. */
-                error_discard(error);
-                error = FAIL();
-            }
         }
     }
     return error;
 }
+
 
 static error__t reset_network(void)
 {
@@ -222,7 +206,7 @@ error__t initialise_network(
 
     log_message("Data capturing from port %d", network_port);
     return
-        TEST_OK_(fa_entry_count >= FA_PER_DATAGRAM,
+        TEST_OK_(fa_entry_count >= PACKETS_PER_DATAGRAM,
             "FA capture count too small")  ?:
         DO(prepare_network_buffers()),
         open_socket()  ?:

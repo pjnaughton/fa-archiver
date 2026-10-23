@@ -69,21 +69,23 @@ static error__t wait_for_deadline(const struct timespec *deadline)
 }
 
 
-static void prepare_payload(struct fa_packet payload[], unsigned int step)
+static void prepare_payload(struct network_packet *payload, unsigned int step)
 {
-    for (size_t i = 0; i < bpm_count; i++)
-        payload[i] = (struct fa_packet) {
-            .id = i,
-            .data = {
-                .x = (int32_t) (i * step),
-                .y = (int32_t) (-i * step)
-            }
-        };
+    uint64_t base_value = 0x01010101010101;
+    for (unsigned int i = 0; i < NUM_WORDS * NUM_PACKETS; i++)
+    {
+        uint64_t *packet_data = payload->payload + i;
+        unsigned int payload_number = (i / NUM_WORDS) + 1;
+        unsigned int word_number = (i % NUM_WORDS);
+        *packet_data = ((base_value * payload_number) +
+                       (base_value * word_number));
+    };
 }
 
 
 static error__t send_payload(
-     int sock, const struct fa_packet payload[],const struct timespec *deadline)
+     int sock, const struct network_packet *payload,
+    const struct timespec *deadline)
 {
     struct sockaddr_in skaddr = {
         .sin_family = AF_INET,
@@ -92,7 +94,7 @@ static error__t send_payload(
     };
     return
         wait_for_deadline(deadline)  ?:
-        TEST_IO(sendto(sock, payload, bpm_count * FA_PACKET_SIZE, 0,
+        TEST_IO(sendto(sock, payload, sizeof(*payload), 0,
             (struct sockaddr_in *) &skaddr, sizeof(skaddr)));
 }
 
@@ -104,10 +106,10 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        struct fa_packet payload[FA_PER_DATAGRAM];
-        prepare_payload(payload, i);
+        struct network_packet payload;
+        prepare_payload(&payload, i);
         advance_deadline(&deadline);
-        error = send_payload(sock, payload, &deadline);
+        error = send_payload(sock, &payload, &deadline);
     }
     return error;
 }
@@ -125,7 +127,7 @@ static error__t send_message(void)
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [options] [bpm count]\n"
+"Usage: %s [options]\n"
 "Sends UDP packets to the fa-archiver\n"
 "Options:\n"
 "    -h: Show this message\n"
@@ -161,19 +163,13 @@ static error__t process_args(int argc, char *argv[])
 {
     return
         DO(process_options(&argc, &argv))  ?:
-        TEST_OK_(argc == 1, "Incorrect number of arguments")  ?:
-
-        ERROR_EXTEND(DO_PARSE(parse_uint, argv[0], &bpm_count),
-            "BPM count")  ?:
-        TEST_OK_(0 < bpm_count  &&
-            bpm_count <= FA_PER_DATAGRAM,
-            "Invalid number of bpms");
+        TEST_OK_(argc == 0, "Incorrect number of arguments");
 }
 
 
 int main(int argc, char *argv[])
 {
-
+    COMPILE_ASSERT(NETWORK_PACKET_SIZE == 5126);
     error__t error = process_args(argc, argv);
     if (ip_address == NULL)
         ip_address = "127.0.0.1";
