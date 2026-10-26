@@ -138,17 +138,6 @@ static void usage(const char *argv0)
 /* ************************************************************************* */
 /* Parsing wrappers */
 
-#define PARSE_NUMBER(name, type)                                        \
-    static error__t parse_##name##_(const char *string, type *result)   \
-    {                                                                   \
-        return                                                          \
-            parse_##name(&string, result);                            \
-    }
-
-PARSE_NUMBER(uint, unsigned int)
-PARSE_NUMBER(uint32, uint32_t)
-PARSE_NUMBER(double, double)
-
 static error__t parse_size32(const char *string, uint32_t *result)
 {
     error__t error = parse_uint32(&string, result);
@@ -175,13 +164,6 @@ static error__t parse_size64(const char *string, uint64_t *result)
     return error;
 }
 
-static error__t parse_mask_(
-    const char *string, unsigned int _fa_entry_count, struct filter_mask *mask)
-{
-    return
-        parse_mask(&string, _fa_entry_count, mask);
-}
-
 /* ************************************************************************* */
 
 static error__t process_opts(int *argc, char *const *argv[])
@@ -195,20 +177,21 @@ static error__t process_opts(int *argc, char *const *argv[])
             case 'h':  usage(argv0); exit(0);
             case 's':
                 error = ERROR_EXTEND(
-                    parse_size64(optarg, &file_size),"file size");
+                    parse_size64(optarg, &file_size), "file size");
                 file_size_given = true;
                 break;
             case 'N':
-                error = ERROR_EXTEND(
-                    parse_uint32_(optarg, &fa_entry_count),"FA entry count");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint32, optarg, &fa_entry_count), "FA entry count");
                 break;
             case 'I':
                 error = ERROR_EXTEND(
-                    parse_size32(optarg, &input_block_size),"input block size");
+                    parse_size32(optarg, &input_block_size),
+                    "input block size");
                 break;
             case 'M':
-                error = ERROR_EXTEND(
-                    parse_uint32_(optarg, &major_sample_count),
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint32, optarg, &fa_entry_count),
                     "major sample count");
                 break;
             case 'd':
@@ -222,13 +205,13 @@ static error__t process_opts(int *argc, char *const *argv[])
                     "second decimation");
                 break;
             case 'f':
-                error = ERROR_EXTEND(
-                     parse_double_(optarg, &sample_frequency),
-                     "sample frequency");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_double, optarg, &sample_frequency),
+                    "sample frequency");
                 break;
             case 'T':
-                error = ERROR_EXTEND(
-                     parse_double_(optarg, &timestamp_iir),"timestamp IIR");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_double, optarg, &timestamp_iir),"timestamp IIR");
                 break;
             case 'n':   dry_run = true;                             break;
             case 'q':   quiet_allocate = true;                      break;
@@ -262,12 +245,12 @@ static error__t process_H_opts(int *argc, char *const *argv[])
             case 'u':   do_lock = false;                            break;
             case 't':   convert_timestamps = true;                  break;
             case 's':
-                error = ERROR_EXTEND(
-                    parse_uint_(optarg, &dump_start), "start block");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint, optarg, &dump_start), "start block");
                 break;
             case 'e':
-                error = ERROR_EXTEND(
-                    parse_uint_(optarg, &dump_end), "end block");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint, optarg, &dump_end), "end block");
                 break;
             case '?':
             default:
@@ -297,7 +280,8 @@ static error__t process_args(int argc, char *const argv[])
         return
             process_opts(&argc, &argv)  ?:
             TEST_OK_(argc == 2, "Wrong number of arguments")  ?:
-            ERROR_EXTEND(parse_mask_(argv[0], fa_entry_count, &archive_mask),
+            ERROR_EXTEND(DO_PARSE(
+                parse_mask, argv[0], fa_entry_count, &archive_mask),
                 "capture mask") ?:
             DO(file_name = argv[1]);
 }
@@ -379,7 +363,7 @@ static error__t fill_zeros(int file_fd, size_t written)
     error__t error = ERROR_OK;
     ssize_t _written = 0;
     for (unsigned int n = 0; !error  &&  size_left >= block_size;
-         size_left -= block_size, n += 1)
+        size_left -= block_size, n += 1)
     {
         error =
             DO(_written = write(file_fd, zeros, block_size))  ?:
@@ -389,7 +373,7 @@ static error__t fill_zeros(int file_fd, size_t written)
     if (!error  &&  size_left > 0)
         error =
             DO(_written = write(file_fd, zeros, (size_t) size_left))  ?:
-            TEST_OK(_written == block_size);
+            TEST_OK(_written == (ssize_t) size_left);
     printf("\n");
     free(zeros);
     return error;
@@ -528,7 +512,7 @@ int main(int argc, char **argv)
     error__t error = process_args(argc, argv);
     if (error)
     /* For argument errors return 1. */
-        return 1;
+        return error_report(error);
 
     if (read_only)
        error = prepare_read_only();

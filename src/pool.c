@@ -168,7 +168,8 @@ static error__t ensure_buffer(struct write_buffer *buffer, size_t length)
 }
 
 
-error__t write_buffer(struct write_buffer *buffer, const void *data, size_t length)
+error__t write_buffer(
+    struct write_buffer *buffer, const void *data, size_t length)
 {
     error__t error = ensure_buffer(buffer, length);
     if (!error)

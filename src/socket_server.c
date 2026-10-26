@@ -79,7 +79,6 @@ struct client_info
 static struct client_info *add_client(int sock)
 {
     struct client_info *client = calloc(1, sizeof(struct client_info));
-    client->file = bf_create_file(sock, MAX_LINE_SIZE, MAX_LINE_SIZE);
     client->sock = sock;
     clock_gettime(CLOCK_REALTIME, &client->ts);
     WITH_MUTEX(client_mutex)
@@ -500,6 +499,7 @@ static void *process_connection(void *context)
 {
     int scon = (int)(intptr_t) context;
     struct client_info *client = add_client(scon);
+    client->file = bf_create_file(scon, MAX_LINE_SIZE, MAX_LINE_SIZE);
 
     /* Retrieve client address so we can log all messages associated with this
      * client with the appropriate address. */
@@ -511,8 +511,7 @@ static void *process_connection(void *context)
      char line[MAX_LINE_SIZE];
      error__t error =
         set_socket_cork(client->name, true)  ?:
-        set_socket_timeout(scon, 1, 10)  ?:
-        TEST_OK(bf_read_line(client->file, line, sizeof(line), true));
+        set_socket_timeout(scon, 1, 10);
 
     if (error)
         /* Any errors seen at this stage are reported back to the client. */
@@ -520,7 +519,10 @@ static void *process_connection(void *context)
     else
         /* Past this point only dispatch_command() can communicate with the
          * client, any further errors it needs to handle. */
-        dispatch_command(client, line);
+        while (bf_read_line(client->file, line, sizeof(line), true))
+            dispatch_command(client, line);
+
+    bf_destroy_file(client->file);
 
     /* Uncork the socket before closing to ensure any remaining data is sent.
      * It seems that if we close the socket with cork enabled and unread
@@ -545,7 +547,7 @@ static void *run_server(void *context)
 
     int scon;
     pthread_t thread;
-    while (TEST_IO(scon = accept(sock, NULL, NULL)))
+    while (!TEST_IO(scon = accept(sock, NULL, NULL)))
         IGNORE(TEST_PTHREAD(pthread_create(&thread, &attr,
             process_connection, (void *) (intptr_t)scon)));
     return NULL;

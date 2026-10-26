@@ -1,4 +1,4 @@
-/* Interface for data capture from Libera Gigabit Ethernet interface.
+/* Interface for data capture from a network interface.
  *
  * Copyright (c) 2011 Eugene Tan, Australian Synchrotron,
  *      Michael Abbott, Diamond Light Source Ltd.
@@ -46,9 +46,8 @@
 #include "fa_sniffer.h"
 #include "sniffer.h"
 #include "buffer.h"
-#include "libera-grouping.h"
 
-#include "gigabit.h"
+#include "network.h"
 
 
 /* This determines how much buffer space we put aside for gigabit ethernet
@@ -62,18 +61,19 @@
 #define TIMEOUT_NSECS   (1000 * TIMEOUT_USECS)
 
 
-static uint16_t gigabit_port;
-static int gigabit_socket;
+static uint16_t network_port;
+static int network_socket;
 static size_t fa_frame_size;
 
-static struct libera_payload payload_buffer[BUFFER_COUNT][LIBERAS_PER_DATAGRAM];
+static struct fa_packet payload_buffer[BUFFER_COUNT][FA_PER_DATAGRAM];
 static struct mmsghdr mmsghdr[BUFFER_COUNT];
 static struct iovec iovec[BUFFER_COUNT];
 
+static bool interrupted;
 
 /* In preparation for using recvmmsg we need to prepare a mmsghdr array together
  * with the associated buffers. */
-static void prepare_gigabit_buffers(void)
+static void prepare_network_buffers(void)
 {
     for (int i = 0; i < BUFFER_COUNT; i ++)
     {
@@ -92,21 +92,21 @@ static void prepare_gigabit_buffers(void)
 
 
 static void decode_frame(
-    const struct libera_payload buffer[], size_t bytes_rx,
+    const struct fa_packet buffer[], size_t bytes_rx,
     struct fa_row *row)
 {
     /* As the data can be quite sparse, zero initialise the row. */
     memset(row, 0, fa_frame_size);
 
     /* Decode the data */
-    for (unsigned int i = 0; i < bytes_rx / LIBERA_BLOCK_SIZE; i ++)
+    for (unsigned int i = 0; i < bytes_rx / sizeof(struct fa_packet); i ++)
     {
-        const struct libera_payload *payload = &buffer[i];
-        if (payload->status.valid)
+        const struct fa_packet *payload = &buffer[i];
         {
-            unsigned int id = payload->status.libera_id;
-            row->row[id].x = payload->x;
-            row->row[id].y = payload->y;
+            size_t id = payload->id;
+            row->row[id].x = payload->data.x;
+            row->row[id].y = payload->data.y;
+            // log_message("x: %d, y: %d", payload->data.x, payload->data.y);
         }
     }
 }
@@ -123,12 +123,33 @@ static void decode_frames(
 }
 
 
-static error__t read_gigabit_block(
+static error__t open_socket(void)
+{
+    struct sockaddr_in skaddr = {
+        .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+        .sin_port = htons(network_port),
+    };
+    struct timeval rx_timeout = {
+        .tv_sec = TIMEOUT_SECS,
+        .tv_usec = TIMEOUT_USECS,
+    };
+    return
+        TEST_IO(network_socket = socket(PF_INET, SOCK_DGRAM, 0))  ?:
+        TEST_IO(setsockopt(
+            network_socket, SOL_SOCKET, SO_RCVTIMEO,
+            &rx_timeout, sizeof(rx_timeout)))  ?:
+        TEST_IO(bind(
+            network_socket, (struct sockaddr *) &skaddr, sizeof(skaddr)));
+}
+
+
+static error__t read_network_block(
     struct fa_row block[], size_t block_size, uint64_t *timestamp)
 {
     error__t error = ERROR_OK;
     unsigned int frames = (unsigned int) (block_size / fa_frame_size);
-    while (!error  &&  frames > 0)
+    while (!interrupted && !error  &&  frames > 0)
     {
         unsigned int to_read = frames <= BUFFER_COUNT ? frames : BUFFER_COUNT;
         struct timespec timeout = {
@@ -137,7 +158,7 @@ static error__t read_gigabit_block(
         };
         int frames_rx = 0;
         error = TEST_IO(frames_rx =
-                    recvmmsg(gigabit_socket, mmsghdr, to_read, 0, &timeout));
+            recvmmsg(network_socket, mmsghdr, to_read, 0, &timeout));
         *timestamp = get_timestamp();
 
         if (!error)
@@ -147,82 +168,63 @@ static error__t read_gigabit_block(
             block = (void *) block + (size_t) frames_rx * fa_frame_size;
         }
         else
+        {
+            log_message("Got error");
             if (errno == EAGAIN)
             {
                 /*  Fail silently on timeout. */
                 error_discard(error);
                 error = FAIL();
             }
+        }
     }
     return error;
 }
 
-
-static error__t open_gigabit_socket(void)
-{
-    struct sockaddr_in skaddr = {
-        .sin_family = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_ANY),
-        .sin_port = htons(gigabit_port),
-    };
-    struct timeval rx_timeout = {
-        .tv_sec = TIMEOUT_SECS,
-        .tv_usec = TIMEOUT_USECS,
-    };
-    return
-        TEST_IO(gigabit_socket = socket(PF_INET, SOCK_DGRAM, 0))  ?:
-        TEST_IO(setsockopt(
-            gigabit_socket, SOL_SOCKET, SO_RCVTIMEO,
-            &rx_timeout, sizeof(rx_timeout)))  ?:
-        TEST_IO(bind(
-            gigabit_socket, (struct sockaddr *) &skaddr, sizeof(skaddr)));
-}
-
-
-static error__t reset_gigabit(void)
+static error__t reset_network(void)
 {
     return
-        TEST_IO(close(gigabit_socket))  ?:
-        open_gigabit_socket();
+        TEST_IO(close(network_socket))  ?:
+        open_socket();
 }
 
 
-static error__t read_gigabit_status(struct fa_status *status)
+static error__t read_network_status(struct fa_status *status)
 {
     errno = 0;
-    return FAIL_("Read status not suppported for gigabit");
+    return FAIL_("Read status not suppported for network connections");
 }
 
 
-static error__t interrupt_gigabit(void)
+static error__t interrupt_network(void)
 {
     errno = 0;
-    return FAIL_("Interrupt not suppported for gigabit");
+    interrupted = true;
+    return FAIL_("Interrupt not suppported for network connections");
 }
 
 
-static const struct sniffer_context sniffer_gigabit = {
-    .reset = reset_gigabit,
-    .read = read_gigabit_block,
-    .status = read_gigabit_status,
-    .interrupt = interrupt_gigabit,
+static const struct sniffer_context network_sniffer = {
+    .reset = reset_network,
+    .read = read_network_block,
+    .status = read_network_status,
+    .interrupt = interrupt_network,
 };
 
 
-error__t initialise_gigabit(
-    unsigned int fa_entry_count, int port, const struct sniffer_context **context)
+error__t initialise_network(
+    unsigned int fa_entry_count, int port,
+    const struct sniffer_context **context)
 {
     fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
-    gigabit_port = (uint16_t) port;
+    network_port = (uint16_t) port;
+    interrupted = false;
 
-    log_message("Data capturing from port %d", gigabit_port);
-    error__t error =
-        TEST_OK_(fa_entry_count >= LIBERAS_PER_DATAGRAM,
+    log_message("Data capturing from port %d", network_port);
+    return
+        TEST_OK_(fa_entry_count >= FA_PER_DATAGRAM,
             "FA capture count too small")  ?:
-        DO(prepare_gigabit_buffers())  ?:
-        open_gigabit_socket();
-
-    if (!error)
-        *context = &sniffer_gigabit;
-    return error;
+        DO(prepare_network_buffers()),
+        open_socket()  ?:
+        DO(*context = &network_sniffer);
 }

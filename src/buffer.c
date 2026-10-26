@@ -29,7 +29,6 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-#include <bits/time.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -85,7 +84,6 @@ struct buffer
      * reading and a gap will be forced instead if necessary. */
     struct reader_state *reserved_reader;
 };
-
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Miscellaneous support routines.                                           */
@@ -144,13 +142,11 @@ struct reader_state *open_reader(struct buffer *buffer, bool reserved_reader)
 void close_reader(struct reader_state *reader)
 {
     struct buffer *buffer = reader->buffer;
-
     WITH_MUTEX(buffer->mutex)
     {
         if (buffer->reserved_reader == reader)
             buffer->reserved_reader = NULL;
     }
-
     free(reader);
 }
 
@@ -164,16 +160,16 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
     {
         struct frame_info *frame_info = &buffer->frame_info[reader->index_out];
         /* Wait until one of the following conditions is satisfied:
-         *  1. We're stopped by setting running to false
-         *  2. The out and in indexes don't coincide
-         *  3. We haven't reported a gap yet and the new frame starts a new gap. */
+         * 1. We're stopped by setting running to false
+         * 2. The out and in indexes don't coincide
+         * 3. We haven't reported a gap yet and the new frame starts a new gap*/
         struct timespec timeout = {.tv_sec = 2};
         while (reader->running  &&
                reader->index_out == buffer->index_in  &&
                (reader->gap_reported  ||  !frame_info->gap)  &&
-               pwait_timeout(&buffer->mutex, &buffer->signal, &timeout, CLOCK_MONOTONIC))
+               pwait_timeout(
+                    &buffer->mutex, &buffer->signal, &timeout, CLOCK_MONOTONIC))
             ;
-
         if (!reader->running || (frame_info->gap  &&  !reader->gap_reported))
             block = NULL;
         else if (reader->index_out == buffer->index_in)
@@ -189,7 +185,6 @@ const void *get_read_block(struct reader_state *reader, uint64_t *timestamp)
             if (timestamp)
                 *timestamp = frame_info->timestamp;
         }
-
     }
 
     reader->gap_reported = block == NULL;
@@ -230,7 +225,7 @@ static bool check_underflow(
 }
 
 
-error__t release_read_block(struct reader_state *reader)
+bool release_read_block(struct reader_state *reader)
 {
     /* Grab consistent snapshot of current buffer position. */
     size_t index_in, cycle_count;
@@ -246,7 +241,7 @@ error__t release_read_block(struct reader_state *reader)
         reader->index_out = advance_index(buffer, reader->index_out);
         if (reader->index_out == 0)
             reader->cycle_count += 1;
-        return ERROR_OK;
+        return true;
     }
     else
     {
@@ -318,7 +313,6 @@ bool buffer_write_enabled(struct buffer *buffer)
     return !buffer->write_blocked;
 }
 
-
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 size_t buffer_block_size(struct buffer *buffer)
@@ -355,8 +349,8 @@ error__t create_buffer(
      * disk with direct I/O. */
     (*buffer)->frame_buffer = valloc(block_count * block_size);
     (*buffer)->frame_info = calloc(block_count, sizeof(struct frame_info));
-    ASSERT_OK(pthread_mutex_init(&(*buffer)->mutex, NULL));
-    ASSERT_OK(pthread_cond_init(&(*buffer)->signal, NULL));
+    ASSERT_PTHREAD(pthread_mutex_init(&(*buffer)->mutex, NULL));
+    pwait_initialise(&(*buffer)->signal);
     (*buffer)->index_in = 0;
     (*buffer)->write_blocked = false;
     (*buffer)->cycle_count = 0;

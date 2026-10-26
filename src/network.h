@@ -1,4 +1,7 @@
-/* Interface for data capture from Libera Gigabit Ethernet interface.
+/* Interface for data capture from Network interfaces.
+ *
+ * Gibabit refers to libera grouping packets.
+ * UDP refers to fa_entry packets
  *
  * Copyright (c) 2011 Eugene Tan, Australian Synchrotron,
  *      Michael Abbott, Diamond Light Source Ltd.
@@ -28,6 +31,17 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+
+struct fa_packet {
+    size_t id;
+    struct fa_entry data;
+};
+
+#define FA_PACKET_SIZE sizeof(struct fa_packet)
+
+#define FA_PER_DATAGRAM (4096 / FA_PACKET_SIZE)
+
 /* Sniffer interface for gigabit ethernet. */
-error__t initialise_gigabit(
-    unsigned int fa_entry_count, int port, const struct sniffer_context** context);
+error__t initialise_network(
+    unsigned int fa_entry_count, int port,
+    const struct sniffer_context **context);

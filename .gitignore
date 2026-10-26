@@ -11,3 +11,4 @@
 /docs/papers/*/*.toc
 /fa-archiver.coverity.tgz
 /.*
+/compile_commands.json

@@ -48,6 +48,7 @@
 #include "common.h"
 #include "error.h"
 #include "parse.h"
+
 #include "buffered_file.h"
 #include "fa_sniffer.h"
 
@@ -321,9 +322,8 @@ static error__t load_fa_ids_file(const char *filename)
 error__t load_fa_ids(const char *filename, uint32_t fa_entry_count)
 {
     return
-        DO(fa_id_list = calloc(fa_entry_count, sizeof(struct fa_id_list)))  ?:
-        TEST_OK_(fa_entry_count &&
-        ! fa_id_list, "Failed to allocate memory")  ?:
+        TEST_IO(
+            fa_id_list = calloc(fa_entry_count, sizeof(struct fa_id_list)))  ?:
         DO(id_list_length = fa_entry_count)  ?:
         IF(filename, load_fa_ids_file(filename));
 }

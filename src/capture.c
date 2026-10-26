@@ -329,26 +329,23 @@ static error__t parse_data_format(const char **string, enum data_format *format)
         *format = DATA_FA;
         return ERROR_OK;
     }
+    if (read_char(string, 'd'))
+        *format = DATA_D;
+    else if (read_char(string, 'D'))
+        *format = DATA_DD;
     else
-    {
-        if (read_char(string, 'd'))
-            *format = DATA_D;
-        else if (read_char(string, 'D'))
-            *format = DATA_DD;
-        else
-            return FAIL_("Invalid data format");
+        return FAIL_("Invalid data format");
 
-        if (**string == '\0')
-        {
-            data_mask = 15;         // Read all fields by default
-            return ERROR_OK;
-        }
-        else
-            return
-                parse_uint(string, &data_mask)  ?:
-                TEST_OK_(0 < data_mask  &&  data_mask <= 15,
-                    "Invalid data mask");
+    if (**string == '\0')
+    {
+        data_mask = 15;         // Read all fields by default
+        return ERROR_OK;
     }
+    else
+        return
+            parse_uint(string, &data_mask)  ?:
+            TEST_OK_(0 < data_mask  &&  data_mask <= 15,
+                "Invalid data mask");
 }
 
 
@@ -421,16 +418,17 @@ static error__t parse_opts(int *argc, char ***argv)
             case 'b':   error = parse_start(parse_before, optarg);     break;
             case 'p':
                 error =
-                    ERROR_EXTEND(PARSE_ARG(parse_int, optarg, &port),
-                        "Server Port");
+                    ERROR_EXTEND(DO_PARSE(parse_int, optarg, &port),
+                    "Server Port");
                 break;
             case 'f':
                 error = ERROR_EXTEND(
-                    PARSE_ARG(parse_data_format, optarg, &data_format),
+                    DO_PARSE(parse_data_format, optarg, &data_format),
                     "Data Format");
                 break;
             default:
                 error = FAIL_("Try `capture -h` for usage\n");
+                return error;
                 break;
             case -1:
                 *argc -= optind;
@@ -455,7 +453,8 @@ static error__t parse_samples(const char *string, uint64_t *result)
         if (seconds)
         {
             long nsec;
-            error = parse_nanoseconds(&string, &nsec)  ?:  parse_char(&string, 's');
+            error = parse_nanoseconds(&string, &nsec)  ?:
+                parse_char(&string, 's');
             duration += 1e-9 * (double) nsec;
         }
         else
@@ -480,7 +479,7 @@ static error__t parse_args(int argc, char **argv)
          * the server settings, but before we parse the sample count or capture
          * mask, because these use the settings we read. */
         read_archive_parameters()  ?:
-        ERROR_EXTEND(PARSE_ARG(parse_mask, argv[0], fa_entry_count, &capture_mask),
+        ERROR_EXTEND(DO_PARSE(parse_mask, argv[0], fa_entry_count, &capture_mask),
             "capture mask")  ?:
         IF(argc == 2,
             ERROR_EXTEND(parse_samples(argv[1], &sample_count), "sample count"));
@@ -873,7 +872,8 @@ static void convert_timestamps(
     }
 }
 
-static error__t write_timestamps(unsigned int frames_written, time_t local_offset)
+static error__t write_timestamps(
+    unsigned int frames_written, time_t local_offset)
 {
     /* Prepare timestamp conversion.  First we need to compute the starting
      * timestamp and day_zero and then from this the timestamp offset used in
@@ -1008,5 +1008,5 @@ int main(int argc, char **argv)
 
         initialise_signal()  ?:
         capture_and_save(stream);
-    return error_report(error) ? 1 : 0;
+    return error_report(error);
 }

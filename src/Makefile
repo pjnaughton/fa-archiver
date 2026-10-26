@@ -4,7 +4,7 @@ ifndef TOP
 $(error Do not call this make file directly)
 endif
 
-override VPATH += $(DEVICE_DIR)
+VPATH += $(DEVICE_DIR)
 
 CC_NAME = $(shell $(CC) --version | sed 's/ .*//;q')
 CC_VERSION = $(shell $(CC) --version | sed -r 's/[^ ]* [^ ]* ([^ ]*) .*/\1/;q')
@@ -17,29 +17,16 @@ INSTALL = install
 
 default:    # Default target comes first!
 
-CFLAGS += -std=gnu99
-CFLAGS += -O3
-CFLAGS += -g
+C_UTILS = $(TOP)/../base-c-utils/src
 
-CFLAGS += -Werror
-CFLAGS += -Wall -Wextra
-CFLAGS += -Wno-unused-parameter
-CFLAGS += -Wno-missing-field-initializers
-CFLAGS += -Wundef
-CFLAGS += -Wshadow
-CFLAGS += -Wcast-align
-CFLAGS += -Wwrite-strings
-CFLAGS += -Wredundant-decls
-CFLAGS += -Wmissing-prototypes
-CFLAGS += -Wmissing-declarations
-CFLAGS += -Wstrict-prototypes
-CFLAGS += -Wcast-qual
-CFLAGS += -Woverflow
-CFLAGS += -Wconversion
+include $(C_UTILS)/Makefile.extra # Optional
+
+
 
 CFLAGS_clang += -Wstrict-overflow=5
 CFLAGS_clang += -Wmost
 
+CFLAGS += -O3
 CFLAGS += -msse
 CFLAGS += -msse2
 CFLAGS_cc += -mfpmath=sse
@@ -52,29 +39,28 @@ CFLAGS += $(shell getconf LFS_CFLAGS)
 CFLAGS += $(CFLAGS_$(CC_NAME))
 CFLAGS += $(CFLAGS_$(CC_NAME)-$(CC_VERSION))
 
-C-UTILS = /workspace/yl/base-c-utils
-
 CPPFLAGS += -I$(DEVICE_DIR)
-CPPFLAGS += -I$(C-UTILS)/include
+CPPFLAGS += -iquote$(C_UTILS)
+
 CPPFLAGS += -D_GNU_SOURCE
 CPPFLAGS += -D_FORTIFY_SOURCE=2
 
 CPPFLAGS += -DLIBERA_GROUPING=$(LIBERA_GROUPING)
 
 LDLIBS += -lpthread -lrt -lm
-LDLIBS += -lc-utils
 
-LDFLAGS += -L$(C-UTILS)/lib/linux-x86_64
-
-BUILD = archiver prepare capture testgig
+BUILD = archiver prepare capture testnetwork
 
 COMMON_SRCS += mask.c               # BPM capture mask support
+COMMON_SRCS += $(notdir $(wildcard $(C_UTILS)/*.c))
+
+VPATH += $(C_UTILS)
 
 # FA sniffer archiver
 archiver_SRCS += archiver.c         # Command line interface to archiver
 archiver_SRCS += buffer.c           # Ring buffer for data capture
 archiver_SRCS += sniffer.c          # Interface to FA sniffer driver
-archiver_SRCS += gigabit.c          # Gigabit Ethernet interface
+archiver_SRCS += network.c          # Gigabit Ethernet interface
 archiver_SRCS += disk_writer.c      # Core disk writing access
 archiver_SRCS += disk.c             # Disk header format definitions
 archiver_SRCS += socket_server.c    # Socket server
@@ -94,11 +80,10 @@ prepare_SRCS += disk.c
 
 # FA data capture
 capture_SRCS += capture.c           # Command line interface
-capture_SRCS += parse_time.c       # Time parsing functions
+capture_SRCS += parse_time.c        # Time parsing functions
 capture_SRCS += matlab.c            # Matlab header support
 
-testgig_SRCS += testgig.c
-
+testnetwork_SRCS += testnetwork.c
 
 BUILD_NAMES = $(patsubst %,$(PROGRAM_PREFIX)%,$(BUILD))
 default: $(BUILD_NAMES) check_alignment
@@ -110,8 +95,8 @@ endef
 $(foreach target,$(BUILD),$(eval $(expand_build)))
 
 %.d: %.c
-	set -o pipefail && $(CC) -M $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(LDLIBS) $< | \
-            sed '1s/:/ $@:/' >$@
+	set -o pipefail && $(CC) -M $(CPPFLAGS) $(CFLAGS) $< | \
+            sed '1s/:/ $@:/' > $@
 include $(patsubst %.c,%.d,$(foreach target,$(BUILD),$($(target)_SRCS)))
 
 # Target for assembler build for code generation inspection.

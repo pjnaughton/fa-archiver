@@ -60,7 +60,7 @@
 #include "reader.h"
 #include "decimate.h"
 #include "replay.h"
-#include "gigabit.h"
+#include "network.h"
 
 
 #define K               1024
@@ -93,7 +93,7 @@ static unsigned int buffer_blocks = BUFFER_BLOCKS;
 /* Socket used for serving remote connections. */
 static int server_socket = 8888;
 /* Socket of the incoming fa-data stream */
-static int gigabit_port = 2048;
+static int network_port = 2048;
 /* Decimation configuration file. */
 static const char *decimation_config = NULL;
 /* File from which to load list of FA ids. */
@@ -103,7 +103,7 @@ static enum sniffer_source {
     SNIFFER_UNSET,          // Default unset value
     SNIFFER_DEVICE,         // Standard sniffer device /dev/fa_sniffer0 etc
     SNIFFER_REPLAY,         // Replay sniffer data from file
-    SNIFFER_GIGABIT,        // Gigabit ethernet (Libera grouping) data source
+    SNIFFER_NETWORK,        // Mock the sniffer device to a UDP port
     SNIFFER_NONE,           // No data source
 } sniffer_source = SNIFFER_UNSET;
 /* If set enables extra socket server commands for debug control. */
@@ -144,8 +144,8 @@ static void usage(void)
 "    -E:  Specify event code FA id\n"
 "    -X   Enable extra commands (debug only)\n"
 "    -R   Set SO_REUSEADDR on listening socket, debug use only\n"
-"    -G   Use gigabit ethernet as data source\n"
-"    -S:  Specify the gigabit ethernet data source socket (default 2048)\n"
+"    -U   Use network as data source (Specify port using -S)\n"
+"    -S:  If -U set: Specify the data source socket (default 2048)\n"
 "    -N   Run without data source, archive effectively read-only\n"
         , argv0, buffer_blocks);
 }
@@ -159,54 +159,49 @@ static error__t set_sniffer_source(enum sniffer_source source)
         DO(sniffer_source = source);
 }
 
-static error__t parse_event_id(const char *arg, unsigned int *fa_id)
-{
-    return
-        parse_uint(&arg, fa_id)  ?:
-        parse_eos(&arg);
-}
-
 static error__t process_options(int *argc, char ***argv)
 {
     argv0 = (*argv)[0];
     error__t error = ERROR_OK;
     while (!error)
     {
-        switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:E:B:XRGS:N"))
+        switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:E:B:XRUGS:N"))
         {
-            case 'h':   usage();                                    exit(0);
-            case 'c':   decimation_config = optarg;                 break;
-            case 'n':   server_name = optarg;                       break;
-            case 'l':   fa_id_list = optarg;                        break;
-            case 'r':   boost_priority = true;                      break;
-            case 'q':   verbose = false;                            break;
-            case 't':   timestamp_logging(true);                    break;
-            case 'D':   daemon_mode = true;                         break;
-            case 'p':   pid_filename = optarg;                      break;
-            case 'X':   extra_commands = true;                      break;
-            case 'R':   reuseaddr = true;                           break;
-            case 'B':   server_bind_address = optarg;               break;
-            case 'd':   fa_sniffer_device = optarg;
-                        error = set_sniffer_source(SNIFFER_DEVICE); break;
-            case 'F':   fa_sniffer_device = optarg;
-                        error = set_sniffer_source(SNIFFER_REPLAY);    break;
-            case 'G':   error = set_sniffer_source(SNIFFER_GIGABIT);   break;
+            case 'h':   usage();                                       exit(0);
+            case 'c':   decimation_config = optarg;                    break;
+            case 'n':   server_name = optarg;                          break;
+            case 'l':   fa_id_list = optarg;                           break;
+            case 'r':   boost_priority = true;                         break;
+            case 'q':   verbose = false;                               break;
+            case 't':   timestamp_logging(true);                       break;
+            case 'D':   daemon_mode = true;                            break;
+            case 'p':   pid_filename = optarg;                         break;
+            case 'X':   extra_commands = true;                         break;
+            case 'R':   reuseaddr = true;                              break;
+            case 'B':   server_bind_address = optarg;                  break;
+            case 'd':
+                fa_sniffer_device = optarg;
+                error = set_sniffer_source(SNIFFER_DEVICE);            break;
+            case 'F':
+                fa_sniffer_device = optarg;
+                error = set_sniffer_source(SNIFFER_REPLAY);            break;
             case 'N':   error = set_sniffer_source(SNIFFER_NONE);      break;
+            case 'U':   error = set_sniffer_source(SNIFFER_NETWORK);   break;
             case 'E':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
-                    "Event code id");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint, optarg, &events_fa_id), "Event code id");
                 break;
             case 'b':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
-                    "buffer blocks");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_uint, optarg, &buffer_blocks), "buffer blocks");
                 break;
             case 's':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
-                    "Server socket");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_int, optarg, &server_socket), "Server socket");
                 break;
             case 'S':
-                error = ERROR_EXTEND(parse_event_id(optarg, &events_fa_id),
-                    "Input data socket");
+                error = ERROR_EXTEND(DO_PARSE(
+                    parse_int, optarg, &network_port), "Input data socket");
                 break;
             default:
                 error = FAIL_("Try `%s -h` for usage\n", argv0);
@@ -215,7 +210,6 @@ static error__t process_options(int *argc, char ***argv)
                 *argc -= optind;
                 *argv += optind;
                 return error;
-                // break;
         }
     }
     return error;
@@ -231,8 +225,6 @@ static error__t process_args(int argc, char **argv)
     verbose_logging(verbose);
     return error;
 }
-
-
 
 /*****************************************************************************/
 /*                            Startup and Control                            */
@@ -301,22 +293,22 @@ static error__t initialise_sniffer(
     {
         case SNIFFER_UNSET:
         case SNIFFER_DEVICE:
-             error = initialise_sniffer_device(
-                        fa_sniffer_device, fa_entry_count, &sniffer_context);
+            error = initialise_sniffer_device(
+                fa_sniffer_device, fa_entry_count, &sniffer_context);
             break;
         case SNIFFER_REPLAY:
             error = initialise_replay(
-                        fa_sniffer_device, fa_entry_count, &sniffer_context);
+                fa_sniffer_device, fa_entry_count, &sniffer_context);
             break;
-        case SNIFFER_GIGABIT:
-            error = initialise_gigabit(
-                        fa_entry_count, gigabit_port, &sniffer_context);
+        case SNIFFER_NETWORK:
+            error = initialise_network(
+                fa_entry_count, network_port, &sniffer_context);
             break;
         case SNIFFER_NONE:
             error = initialise_empty_sniffer(&sniffer_context);
             break;
     }
-    if (!error)
+    if (!error && sniffer_context)
         configure_sniffer(fa_block_buffer, sniffer_context);
 
     return error;
@@ -429,5 +421,5 @@ int main(int argc, char **argv)
                 &exit_thread, NULL, run_command_loop, NULL)))  ?:
         DO(run_archiver());
 
-    return error ? 1 : 0;
+    return error_report(error);
 }
