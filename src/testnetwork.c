@@ -30,15 +30,15 @@
 static const char *ip_address = NULL;
 static unsigned int port = 2048;
 unsigned int message_count = 0;
+double freq_rate = 10; // KHz
 
-// Args
-unsigned int bpm_count;
+#define KHZ_TO_NSEC(x) (long)((double) 1 / ((x)*1000) * NS_S)
 
 /* Advances deadline by 100 us so that we can send packets at 10kHz. */
 static void advance_deadline(struct timespec *deadline)
 {
     if (UINT32_MAX - deadline->tv_nsec > (long) 100 * NS_US)
-        deadline->tv_nsec += (long) 100 * NS_US;    // 100 us
+        deadline->tv_nsec += KHZ_TO_NSEC(freq_rate);
     if (deadline->tv_nsec >= NS_S)
     {
         deadline->tv_nsec -= NS_S;
@@ -71,7 +71,7 @@ static error__t wait_for_deadline(const struct timespec *deadline)
 
 static void prepare_payload(struct network_packet *payload, unsigned int step)
 {
-    uint64_t base_value = 0x01010101010101;
+    uint64_t base_value = 0x0101010101010101;
     for (unsigned int i = 0; i < NUM_WORDS * NUM_PACKETS; i++)
     {
         uint64_t *packet_data = payload->payload + i;
@@ -133,7 +133,8 @@ static void usage(const char *argv0)
 "    -h: Show this message\n"
 "    -i: Specify IP Address (default '127.0.0.1')\n"
 "    -p: Specify port (default 2048)\n"
-"    -m: Specify message count (Default 0, signifying continuous stream)\n"
+"    -m: Specify message count (default 0, signifying continuous stream)\n"
+"    -f: Specify frequency of packet in KHz (default 10)"
     , argv0);
 }
 
@@ -143,13 +144,15 @@ static error__t process_options(int *argc, char ***argv)
     error__t error = ERROR_OK;
     while (!error)
     {
-        switch (getopt(*argc, *argv, "hi:p:m:"))
+        switch (getopt(*argc, *argv, "hi:p:m:f:"))
         {
             case 'h':   usage(argv0);                          exit(0);  break;
             case 'i':   ip_address = optarg;                             break;
             case 'p':   error = DO_PARSE(parse_uint, optarg, &port);     break;
             case 'm':   error =
                 DO_PARSE(parse_uint, optarg, &message_count);            break;
+            case 'k':   error =
+                DO_PARSE(parse_double, optarg, &freq_rate);                break;
             case -1:
                 *argc -= optind;
                 *argv += optind;
