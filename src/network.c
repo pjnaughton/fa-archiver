@@ -53,7 +53,7 @@
 /* This determines how much buffer space we put aside for gigabit ethernet
  * capture.  At up to 5128 bytes per message, a buffer count of 256 reserves
  * about 1MB of buffer which is fine. */
-#define MESSAGE_COUNT    2560
+#define MESSAGE_COUNT    256
 
 /* Timeout while waiting for gigabit ethernet. */
 #define TIMEOUT_SECS    0
@@ -91,7 +91,6 @@ static void prepare_network_buffers(void)
     }
 }
 
-
 static void decode_message(
     const struct network_packet* buffer, size_t bytes_rx,
     struct fa_row *row)
@@ -103,16 +102,7 @@ static void decode_message(
     for (unsigned int i = 0; i < PACKETS_PER_DATAGRAM; i++)
     {
         const struct network_packet *packet = &buffer[i];
-        for (unsigned int j = 0; j < NUM_WORDS * NUM_PACKETS; j ++)
-        {
-            uint64_t payload = *(packet->payload+j);
-            // log_message("0x%016lx", *(packet->payload+j));
-            unsigned int id = j % (fa_frame_size / FA_ENTRY_SIZE);
-            row->row[id] = (struct fa_entry) {
-                .x = (int32_t) (payload >> 32),
-                .y = (int32_t) payload,
-            };
-        }
+        memcpy(row, packet->payload, fa_frame_size);
     }
 }
 
