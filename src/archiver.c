@@ -237,8 +237,8 @@ static sem_t shutdown_semaphore;
 /* Wait for shutdown semaphore to be notified. */
 static void wait_for_exit(void)
 {
-    /* Wait for a shutdown signal.  Ignore the signal, instead waiting for
-     * the clean shutdown request. */
+    /* Wait for a shutdown signal.  Ignore the signal, instead waiting for the
+     * clean shutdown request. */
     while (sem_wait(&shutdown_semaphore) == -1  &&  errno != EINTR)
         ; /* Repeat wait while we see EINTR. */
 }

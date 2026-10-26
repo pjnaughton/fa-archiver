@@ -65,7 +65,8 @@ static uint16_t network_port;
 static int network_socket;
 static size_t fa_frame_size;
 
-static struct network_packet payload_buffer[MESSAGE_COUNT];
+static struct network_packet
+    payload_buffer[MESSAGE_COUNT][PACKETS_PER_DATAGRAM];
 static struct mmsghdr mmsghdr[MESSAGE_COUNT];
 static struct iovec iovec[MESSAGE_COUNT];
 
@@ -92,16 +93,27 @@ static void prepare_network_buffers(void)
 
 
 static void decode_message(
-    const struct network_packet buffer, size_t bytes_rx,
+    const struct network_packet* buffer, size_t bytes_rx,
     struct fa_row *row)
 {
     /* As the data can be quite sparse, zero initialise the row. */
     memset(row, 0, fa_frame_size);
 
     /* Decode the data */
-    for (unsigned int i = 0; i < bytes_rx / sizeof(struct network_packet); i ++)
-        for (unsigned int j = 0; j < NUM_WORDS * NUM_PACKETS; j++)
-            log_message("0x%016lx", *(buffer.payload+j));
+    for (unsigned int i = 0; i < PACKETS_PER_DATAGRAM; i++)
+    {
+        const struct network_packet *packet = &buffer[i];
+        for (unsigned int j = 0; j < NUM_WORDS * NUM_PACKETS; j ++)
+        {
+            uint64_t payload = *(packet->payload+j);
+            // log_message("0x%016lx", *(packet->payload+j));
+            unsigned int id = j % 256;
+            row->row[id] = (struct fa_entry) {
+                .x = (int32_t) (payload >> 32),
+                .y = (int32_t) payload,
+            };
+        }
+    }
 }
 
 
