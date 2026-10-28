@@ -91,29 +91,40 @@ static void prepare_network_buffers(void)
     }
 }
 
-static void decode_message(
-    const struct network_packet* buffer, size_t bytes_rx,
-    struct fa_row *row)
+void decode_packet(
+    const struct network_packet *packet, struct fa_row *row)
 {
     /* As the data can be quite sparse, zero initialise the row. */
     memset(row, 0, fa_frame_size);
+    // What if fa_frame_size is greater than payload_size?
+    memcpy(row, packet->payload, fa_frame_size);
+    // for (int i = 0; i < NUM_VALUES; i++)
+    //     log_message("0x%016lx", packet->payload[i]);
+}
 
+
+static void decode_message(
+    const struct network_packet* buffer, size_t num_frames,
+    struct fa_row *row)
+{
     /* Decode the data */
-    for (unsigned int i = 0; i < PACKETS_PER_DATAGRAM; i++)
+    for (unsigned int i = 0; i < num_frames; i++)
     {
         const struct network_packet *packet = &buffer[i];
-        memcpy(row, packet->payload, fa_frame_size);
+        decode_packet(packet, row+i);
     }
 }
 
 
 static void decode_messages(
-    struct mmsghdr message[], int count, struct fa_row block[])
+    struct mmsghdr message[], int num_msg, struct fa_row block[])
 {
-    for (int i = 0; i < count; i ++)
+    for (int i = 0; i < num_msg; i ++)
     {
-        decode_message(payload_buffer[i], message[i].msg_len, block);
-        block = (void *) block + fa_frame_size;
+        const size_t msg_len = message[i].msg_len;
+        const size_t nr_frames = msg_len / fa_frame_size;
+        decode_message(payload_buffer[i], nr_frames, block);
+        block = (void *) block + (fa_frame_size * nr_frames);
     }
 }
 

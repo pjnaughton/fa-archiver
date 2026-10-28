@@ -34,6 +34,7 @@
 
 #define NUM_WORDS 64
 #define NUM_PACKETS 10
+#define NUM_VALUES (NUM_WORDS*NUM_PACKETS)
 
 typedef struct header {
     char data[6];
@@ -41,14 +42,17 @@ typedef struct header {
 
 struct network_packet {
     header header;
-    uint64_t payload[NUM_WORDS * NUM_PACKETS];
+    uint64_t payload[NUM_VALUES];
 }__attribute__((packed));
 
 #define NETWORK_PACKET_SIZE sizeof(struct network_packet)
 
 #define PACKETS_PER_DATAGRAM (8192 / NETWORK_PACKET_SIZE)
 
+void decode_packet(
+    const struct network_packet *packet, struct fa_row *row);
+
 /* Sniffer interface for gigabit ethernet. */
 error__t initialise_network(
-    unsigned int fa_entry_count, int port,
-    const struct sniffer_context **context);
+    unsigned int fa_entry_count,
+    int port, const struct sniffer_context **context);

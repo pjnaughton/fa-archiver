@@ -61,6 +61,7 @@
 #include "decimate.h"
 #include "replay.h"
 #include "network.h"
+#include "ethernet.h"
 
 
 #define K               1024
@@ -98,12 +99,15 @@ static int network_port = 2048;
 static const char *decimation_config = NULL;
 /* File from which to load list of FA ids. */
 static const char *fa_id_list = NULL;
+/* Network interface */
+static const char *network_interface = "lo";
 /* Selects data source. */
 static enum sniffer_source {
     SNIFFER_UNSET,          // Default unset value
     SNIFFER_DEVICE,         // Standard sniffer device /dev/fa_sniffer0 etc
     SNIFFER_REPLAY,         // Replay sniffer data from file
-    SNIFFER_NETWORK,        // Mock the sniffer device to a UDP port
+    SNIFFER_NETWORK,        // Sniff from a UDP socket
+    SNIFFER_ETHERNET,       // Zero-copy ethernet sniffer
     SNIFFER_NONE,           // No data source
 } sniffer_source = SNIFFER_UNSET;
 /* If set enables extra socket server commands for debug control. */
@@ -141,11 +145,14 @@ static void usage(void)
 "    -s:  Specify server socket (default 8888)\n"
 "    -B:  Bind server socket to specified address (otherwise listens on all)\n"
 "    -F:  Run dummy sniffer with canned data.\n"
-"    -E:  Specify event code FA id\n"
+"    -e:  Specify event code FA id\n"
 "    -X   Enable extra commands (debug only)\n"
 "    -R   Set SO_REUSEADDR on listening socket, debug use only\n"
 "    -U   Use network as data source (Specify port using -S)\n"
+"    -E   Use ethernet network interface as data source (Zero-copy; Specify \n"
+"             interface using -I)\n"
 "    -S:  If -U set: Specify the data source socket (default 2048)\n"
+"    -I:  Specify ethernet interface (Default 'lo')\n"
 "    -N   Run without data source, archive effectively read-only\n"
         , argv0, buffer_blocks);
 }
@@ -165,7 +172,7 @@ static error__t process_options(int *argc, char ***argv)
     error__t error = ERROR_OK;
     while (!error)
     {
-        switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:E:B:XRUGS:N"))
+        switch (getopt(*argc, *argv, "+hc:l:n:d:rb:qtDp:s:F:B:XRUEGS:N:I:"))
         {
             case 'h':   usage();                                       exit(0);
             case 'c':   decimation_config = optarg;                    break;
@@ -187,7 +194,9 @@ static error__t process_options(int *argc, char ***argv)
                 error = set_sniffer_source(SNIFFER_REPLAY);            break;
             case 'N':   error = set_sniffer_source(SNIFFER_NONE);      break;
             case 'U':   error = set_sniffer_source(SNIFFER_NETWORK);   break;
-            case 'E':
+            case 'E':   error = set_sniffer_source(SNIFFER_ETHERNET);  break;
+            case 'I':   network_interface = optarg;                    break;
+            case 'e':
                 error = ERROR_EXTEND(DO_PARSE(
                     parse_uint, optarg, &events_fa_id), "Event code id");
                 break;
@@ -304,6 +313,10 @@ static error__t initialise_sniffer(
             error = initialise_network(
                 fa_entry_count, network_port, &sniffer_context);
             break;
+        case SNIFFER_ETHERNET:
+            error = initialise_ethernet(
+                fa_entry_count, network_interface, &sniffer_context);
+            break;
         case SNIFFER_NONE:
             error = initialise_empty_sniffer(&sniffer_context);
             break;
@@ -397,7 +410,7 @@ int main(int argc, char **argv)
             initialise_decimation(
                 decimation_config, fa_block_buffer, &decimated_buffer,
                 fa_entry_count, events_fa_id))  ?:
-        initialise_sniffer(fa_block_buffer, fa_entry_count)  ?:
+        initialise_sniffer(fa_block_buffer, fa_entry_count) ?:
         initialise_server(
             fa_block_buffer, decimated_buffer, events_fa_id, server_name,
             server_bind_address, server_socket, extra_commands, reuseaddr)  ?:
