@@ -237,7 +237,7 @@ static error__t process_H_opts(int *argc, char *const *argv[])
     {
         switch (getopt(*argc, *argv, "+hHfdnuts:e:"))
         {
-            case 'h':   usage(argv0);                                    exit(0);
+            case 'h':   usage(argv0);                               exit(0);
             case 'H':   break;      // Expected this one, ignore
             case 'f':   do_validate = false;                        break;
             case 'd':   dump_index = true;                          break;

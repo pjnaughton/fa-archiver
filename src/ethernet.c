@@ -1,0 +1,290 @@
+#include <stdio.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <sys/ioctl.h>
+#include <sys/poll.h>
+#include <unistd.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/mman.h>
+#include <netinet/in.h>
+#include <netinet/if_ether.h>
+#include <net/if.h>
+#include <linux/if_ether.h>
+#include <linux/if_packet.h>
+#include <linux/ip.h>
+#include <linux/udp.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <stdatomic.h>
+
+#include "common.h"
+#include "error.h"
+
+#include "fa_sniffer.h"
+#include "sniffer.h"
+#include "network.h"
+#include "buffer.h"
+
+#include "ethernet.h"
+
+#define K  1024u
+
+#define M  (1024*1024)
+
+#define MAX_INTERFACE_LENGTH 64
+// Interface for data capture (from ifconfig)
+static char net_if[MAX_INTERFACE_LENGTH];
+// Minimal transfer unit
+static int mtu;
+//8Kb, Needs to be comfortably larger than a single packet
+static const  unsigned int frame_size = 8 * K;
+// Must be a multiple of page size
+static const unsigned int block_size = 4 * M;
+
+static size_t fa_frame_size;
+
+// Data transfer rate of 800Mb/s (packet of 8Kb at 100KHz),
+// max time before packet is dropped = DTR / total block size
+// Lets say 500ms => total block size = ~400Mb
+// 400Mb / block_size ~ 100
+static const unsigned int block_nr = 64;
+static const unsigned int frame_nr = (block_size / frame_size) * block_nr;
+
+struct ring {
+    struct iovec *rd;
+    uint8_t *map;
+    struct tpacket_req3 req;
+};
+
+
+static struct ring ring;
+static struct tpacket_stats_v3 stats;
+static unsigned int stats_len = sizeof(stats);
+
+int eth_socket;
+
+struct pollfd pfd;
+
+volatile bool interrupted = false;
+
+
+/* ************************************************************************* */
+/* IO Buffers */
+
+
+static void init_ring_size(void)
+{
+    memset(&ring, 0, sizeof(ring));
+    struct tpacket_req3 *req = &(ring.req);
+    req->tp_block_size = block_size;
+    req->tp_frame_size = frame_size;
+    req->tp_block_nr   = block_nr;
+    req->tp_frame_nr   = frame_nr;
+}
+
+
+static error__t map_io_buffers(void)
+{
+    error__t error =
+        TEST_IO_(
+            ring.map = mmap(
+                NULL, (size_t)ring.req.tp_block_size * ring.req.tp_block_nr,
+                PROT_READ | PROT_WRITE, MAP_SHARED, eth_socket, 0),
+            "Failed to map to memory");
+        TEST_IO_(ring.rd = malloc(ring.req.tp_block_nr * sizeof(*ring.rd)),
+            "Failed to allocate memory");
+
+    for (unsigned i = 0; !error  &&  i < ring.req.tp_block_nr; i++)
+        ring.rd[i] = (struct iovec) {
+            .iov_base = ring.map + (size_t)i * ring.req.tp_block_size,
+            .iov_len  = ring.req.tp_block_size
+        };
+
+    return error;
+}
+
+
+static void init_pollfd(void)
+{
+    pfd = (struct pollfd) {
+        .fd = eth_socket,
+        .events = POLLIN | POLLERR,
+        .revents = 0
+    };
+}
+
+/* ************************************************************************* */
+/* Socket Configuration */
+
+static error__t open_socket(void)
+{
+    /* Interface configuration  */
+    struct ifreq s_ifr;
+    memset(&s_ifr, 0, sizeof s_ifr);
+    strncpy (s_ifr.ifr_name, net_if, sizeof(s_ifr.ifr_name));
+
+    struct sockaddr_ll my_addr;
+    memset(&my_addr, 0, sizeof(struct sockaddr_ll));
+    my_addr.sll_family = AF_PACKET;
+    my_addr.sll_protocol = htons(ETH_P_ALL);
+
+    //  Read/Poll is at block-level && timeouts
+    int vers = TPACKET_V3;
+
+    // Need to apply a BPF filter?
+
+    error__t error =
+        TEST_IO(
+            eth_socket = socket(
+                AF_PACKET, SOCK_DGRAM, htons(ETH_P_ALL)))  ?:
+        TEST_IO(
+            ioctl(eth_socket, SIOCGIFINDEX, &s_ifr))  ?:
+        DO(my_addr.sll_ifindex = s_ifr.ifr_ifindex)  ?:
+        IF(mtu,
+            DO(s_ifr.ifr_mtu = mtu)  ?:
+            TEST_IO(ioctl(eth_socket, SIOCSIFMTU, &s_ifr)))  ?:
+        TEST_IO(setsockopt(
+            eth_socket, SOL_PACKET, PACKET_VERSION,
+            &vers, sizeof(vers)))  ?:
+        TEST_IO(getsockopt(
+            eth_socket, SOL_PACKET, PACKET_STATISTICS,
+            &stats, &stats_len))  ?:
+        TEST_IO(setsockopt(
+            eth_socket, SOL_PACKET, PACKET_RX_RING,
+            &ring.req, sizeof(ring.req)))  ?:
+        TEST_IO(bind(
+            eth_socket, (struct sockaddr *)&my_addr,
+            sizeof(struct sockaddr_ll)));
+
+
+    return error;
+}
+
+//  Network Packet
+//
+//  |--------------|--------------------------|--------------------------|
+//  |   Preamble   |         IP Header        |       IPv4 Payload       |
+//  |--------------|--------------------------|--------------------------|
+//  |              |                          | UDP Header | UDP Payload |
+//  |--------------|--------------------------|--------------------------|
+//  ^              ^                          ^            ^
+// *th            *ip                        *udp_hdr     *payload
+
+static error__t decode_frames(
+    struct tpacket_block_desc *block, struct fa_row *fa_buffer,
+    uint64_t *timestamp, unsigned int *num_frames)
+{
+    struct tpacket3_hdr *th =
+        (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
+
+    error__t error = ERROR_OK;
+    for (unsigned int i = 0;
+        !interrupted && !error &&
+        *num_frames > 0 && i < block->hdr.bh1.num_pkts; i++)
+    {
+        struct iphdr *ip = (void *)th + th->tp_net;
+        if (ip->protocol == IPPROTO_UDP)
+        {
+            struct udphdr *udp_hdr =
+                (void *) ((uint8_t *)ip + (ptrdiff_t)ip->ihl * 4);
+            error = TEST_OK_(
+                ntohs(udp_hdr->len) - sizeof(*udp_hdr) == NETWORK_PACKET_SIZE,
+                "Malformed Packet");
+            if (!error)
+            {
+                const struct network_packet *payload = (void *)(udp_hdr + 1);
+                decode_packet(payload, fa_buffer);
+                *num_frames -= 1;
+                fa_buffer = (void *) fa_buffer + fa_frame_size;
+                // Time for the next packet!
+            }
+        }
+        th = (void *) ((uint8_t *)th + th->tp_next_offset);
+    }
+    return error;
+}
+
+/* ************************************************************************* */
+/* Sniffer Methods */
+
+static unsigned int curr_block = 0;
+
+static error__t eth_sniffer_read(
+    struct fa_row *fa_block, size_t fa_block_size, uint64_t *timestamp)
+{
+    unsigned int frames = (unsigned int) (block_size / fa_frame_size);
+    error__t error = ERROR_OK;
+    while (!interrupted && !error && frames > 0)
+    {
+        struct tpacket_block_desc *bd = ring.rd[curr_block].iov_base;
+
+        // Kernel signals the block is ready to be read
+        if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
+            TP_STATUS_USER)
+        {
+            // FIX:
+            // If we only partially read a block a frames is zero, then we loose
+            // the data inside of the block
+            error = decode_frames(bd, fa_block, timestamp, &frames);
+            *timestamp = get_timestamp();
+            // Give the current block back to the kernel
+            __atomic_store_n(
+                &bd->hdr.bh1.block_status, TP_STATUS_KERNEL,
+                __ATOMIC_RELEASE);
+            curr_block = (curr_block + 1) % ring.req.tp_block_nr;
+        }
+        else
+            error = TEST_IO(poll(&pfd, 1, 1));
+    }
+    return error;
+}
+
+
+static error__t eth_sniffer_reset(void)
+{
+    return ERROR_OK;
+}
+
+
+static error__t eth_sniffer_status(struct fa_status *status)
+{
+    return ERROR_OK;
+}
+
+
+static error__t eth_sniffer_interrupt(void)
+{
+    interrupted = true;
+    return
+        TEST_IO(close(eth_socket));
+        DO(free(ring.rd));
+}
+
+
+struct sniffer_context eth_sniffer = {
+    .read = eth_sniffer_read,
+    .reset = eth_sniffer_reset,
+    .interrupt = eth_sniffer_interrupt,
+    .status = eth_sniffer_status,
+};
+
+error__t initialise_ethernet(
+    unsigned int fa_entry_count, const char *interface,
+    const struct sniffer_context **context)
+{
+    fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
+    return
+        TEST_OK_(strlen(interface) < MAX_INTERFACE_LENGTH,
+            "Network interface name is too long")  ?:
+        TEST_OK(strncpy(net_if, interface, MAX_INTERFACE_LENGTH - 1))  ?:
+        DO(init_ring_size())  ?:
+        open_socket()  ?:
+        map_io_buffers()  ?:
+        DO(init_pollfd())  ?:
+        DO(*context = &eth_sniffer)  ?:
+        DO(log_message("Reading data from Ethernet Interface: %s", net_if));
+}

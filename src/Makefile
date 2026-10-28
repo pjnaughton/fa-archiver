@@ -73,6 +73,7 @@ archiver_SRCS += config_file.c      # Config file parsing
 archiver_SRCS += replay.c           # Replay canned data for debug
 archiver_SRCS += matlab.c           # For reading canned matlab data
 archiver_SRCS += parse_time.c       # Time parsing functions
+archiver_SRCS += ethernet.c         # Zero-copy ethernet interface
 
 # FA archive preparation
 prepare_SRCS += prepare.c           # Command line interface

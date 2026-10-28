@@ -27,6 +27,7 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -60,15 +61,16 @@ static struct buffer *fa_block_buffer;
 /* This will be initialised with the appropriate context to use. */
 static const struct sniffer_context *sniffer_context;
 
+static sig_atomic_t terminated = false;
 
 static void *sniffer_thread(void *context)
 {
     const size_t fa_block_size = buffer_block_size(fa_block_buffer);
     bool in_gap = false;            // Only report gap once
-    while (true)
+    while (!terminated)
     {
         bool sniffer_ok = true;
-        while (sniffer_ok)
+        while (sniffer_ok && !terminated)
         {
             void *buffer = get_write_block(fa_block_buffer);
             uint64_t timestamp;
@@ -107,6 +109,8 @@ static void *sniffer_thread(void *context)
             in_gap = !sniffer_ok;
         }
 
+        if (terminated)
+            break;
         /* Pause before retrying.  Ideally should poll sniffer card for
          * active network here. */
         sleep(1);
@@ -296,7 +300,8 @@ error__t start_sniffer(bool boost_priority)
 void terminate_sniffer(void)
 {
     log_message("Waiting for sniffer...");
-    pthread_cancel(sniffer_id);
+    terminated = true;
+    sniffer_context->interrupt();
     ASSERT_PTHREAD(pthread_join(sniffer_id, NULL));
     log_message("done");
 }
