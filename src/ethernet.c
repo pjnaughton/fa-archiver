@@ -37,7 +37,7 @@
 
 #define M  (1024*1024)
 
-#define MAX_INTERFACE_LENGTH 64
+#define MAX_INTERFACE_LENGTH 16
 // Interface for data capture (from ifconfig)
 static char net_if[MAX_INTERFACE_LENGTH];
 // Minimal transfer unit, Needs to be larger than a single packet
@@ -46,15 +46,14 @@ static int mtu;
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
 static const unsigned int block_size = 4 * M;
-
-static size_t fa_frame_size;
-
 // Data transfer rate of 800Mb/s (packet of 8Kb at 100KHz),
 // max time before packet is dropped = DTR / total block size
 // Lets say 500ms => total block size = ~400Mb
 // 400Mb / block_size ~ 100
 static const unsigned int block_nr = 64;
 static const unsigned int frame_nr = (block_size / frame_size) * block_nr;
+
+static size_t fa_frame_size;
 
 struct ring {
     struct iovec *rd;
@@ -71,9 +70,6 @@ static struct ring ring;
 static struct tpacket_stats_v3 stats;
 static unsigned int stats_len = sizeof(stats);
 
-
-#define LDH \
-    (BPF_LD | BPF_H | BPF_ABS)
 
 #define LDB \
     (BPF_LD | BPF_B | BPF_ABS)
@@ -165,31 +161,34 @@ static error__t open_socket(void)
     struct sockaddr_ll my_addr;
     memset(&my_addr, 0, sizeof(struct sockaddr_ll));
     my_addr.sll_family = AF_PACKET;
-    my_addr.sll_protocol = htons(ETH_P_ALL);
+    my_addr.sll_protocol = htons(ETH_P_IP);
 
     //  Read/Poll is at block-level && timeouts
     int vers = TPACKET_V3;
     return
         TEST_IO(
             eth_socket = socket(
-                AF_PACKET, SOCK_DGRAM, htons(ETH_P_ALL)))  ?:
+                AF_PACKET, SOCK_DGRAM, htons(ETH_P_IP)))  ?:
+        /* Get index of interface */
         TEST_IO(
             ioctl(eth_socket, SIOCGIFINDEX, &s_ifr))  ?:
         DO(my_addr.sll_ifindex = s_ifr.ifr_ifindex)  ?:
+        /* Set MTU */
         IF(mtu,
             DO(s_ifr.ifr_mtu = mtu)  ?:
             TEST_IO(ioctl(eth_socket, SIOCSIFMTU, &s_ifr)))  ?:
+        /* Set the UDP Packet filter */
         TEST_IO(setsockopt(
             eth_socket, SOL_SOCKET, SO_ATTACH_FILTER, &bpf, sizeof(bpf)))  ?:
+        /* Set Version */
         TEST_IO(setsockopt(
             eth_socket, SOL_PACKET, PACKET_VERSION,
             &vers, sizeof(vers)))  ?:
-        TEST_IO(getsockopt(
-            eth_socket, SOL_PACKET, PACKET_STATISTICS,
-            &stats, &stats_len))  ?:
+        /* Set as zero copy socket */
         TEST_IO(setsockopt(
             eth_socket, SOL_PACKET, PACKET_RX_RING,
             &ring.req, sizeof(ring.req)))  ?:
+
         TEST_IO(bind(
             eth_socket, (struct sockaddr *)&my_addr,
             sizeof(struct sockaddr_ll)));
@@ -227,23 +226,53 @@ static error__t decode_frames(
     return error;
 }
 
+
+static error__t retrieve_packet_stats(void)
+{
+    return
+        TEST_IO_(getsockopt(
+            eth_socket, SOL_PACKET, PACKET_STATISTICS, &stats, &stats_len),
+            "Failed to retrieve packet statistics");
+}
+
+
+static void analyse_stats(void)
+{
+    if (stats.tp_drops > 0)
+        log_error("%d Packets have been dropped since last read",
+            stats.tp_drops);
+}
+
+
+static bool ready_to_read(struct tpacket_block_desc *bd)
+{
+    return __atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
+            TP_STATUS_USER;
+}
+
+
 /* ************************************************************************* */
 /* Sniffer Methods */
 
 static unsigned int curr_block = 0;
+volatile bool reader_active;
 
 static error__t eth_sniffer_read(
     struct fa_row *fa_block, size_t fa_block_size, uint64_t *timestamp)
 {
+
+    if (!error_report(retrieve_packet_stats()))
+        analyse_stats();
+
     unsigned int frames = (unsigned int) (block_size / fa_frame_size);
     error__t error = ERROR_OK;
+    reader_active = true;
     while (!interrupted && !error && frames > 0)
     {
         struct tpacket_block_desc *bd = ring.rd[curr_block].iov_base;
 
         // Kernel signals the block is ready to be read
-        if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
-            TP_STATUS_USER)
+        if (ready_to_read(bd))
         {
             // FIX:
             // If we only partially read a block a frames is zero, then we loose
@@ -259,6 +288,7 @@ static error__t eth_sniffer_read(
         else
             error = TEST_IO(poll(&pfd, 1, 1));
     }
+    reader_active = false;
     return error;
 }
 
@@ -278,12 +308,14 @@ static error__t eth_sniffer_status(struct fa_status *status)
 static error__t eth_sniffer_interrupt(void)
 {
     interrupted = true;
+    while (reader_active)
+        ;
     return
         TEST_IO(
             munmap(ring.map,
                 (size_t)ring.req.tp_block_size * ring.req.tp_block_nr))  ?:
+        DO(free(ring.rd))  ?:
         TEST_IO(close(eth_socket));
-        DO(free(ring.rd));
 }
 
 

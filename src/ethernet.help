@@ -25,22 +25,22 @@ A    32 bit wide accumulator
 X    32 bit wide X register
 M[]  16x32 wide misc registers aka “scratch memory store”
 
-Example BPF Byte code.
+Example BPF Byte code (For RAW packets).
 TCP. (from https://docs.kernel.org/networking/filter.html)
-ldh [12]         // Load half-word (16 bits) from offset 12 into A (etherType)
-jne #0x0800, drop // If 0x800 != A then jmp to drop (dont accept packet) (0x800 is Ipv4 datagram)
-ldb [23]         // Load Byte from offset 23 into A (14 bytes for eth header + 9 for the IP protocol)
-jneq #6, drop    // If 6 != A then jmp to drop (dont accept packet) (6 is the TCP code)
-ret #-1          // return (oxFF... Accept all the packet)
-drop: ret #0     // On jmp to drop return 0
+ldh [12]            // Load half-word (16 bits) from offset 12 into A (etherType)
+jne #0x0800, drop   // If 0x800 != A then jmp to drop (dont accept packet) (0x800 is Ipv4 datagram)
+ldb [23]            // Load Byte from offset 23 into A (14 bytes for eth header + 9 for the IP protocol)
+jneq #6, drop       // If 6 != A then jmp to drop (dont accept packet) (6 is the TCP code)
+ret #-1             // return (oxFF... Accept all the packet)
+drop: ret #0        // On jmp to drop return 0
 
 => UDP.
-ldh [12]         // Load half-word (16 bits) from offset 12 into A (etherType)
-jne #0x800, drop // If 0x800 != A then jmp to drop (dont accept packet) (0x800 is Ipv4 datagram)
-ldb [23]         // Load Byte from offset 23 into A (14 bytes for eth header + 9 for the IP protocol)
+ldh [12]            // Load half-word (16 bits) from offset 12 into A (etherType)
+jne #0x800, drop    // If 0x800 != A then jmp to drop (dont accept packet) (0x800 is Ipv4 datagram)
+ldb [23]            // Load Byte from offset 23 into A (14 bytes for eth header + 9 for the IP protocol)
 jneq #0x11, drop    // If 0x11 != A then jmp to drop (dont accept packet) (0x11 is the UDP code)
-ret #-1          // return (oxFF... Accept all the packet)
-drop: ret #0     // On jmp to drop return 0
+ret #-1             // return (oxFF... Accept all the packet)
+drop: ret #0        // On jmp to drop return 0
 
 `sudo tcpdump -d 'ip and udp'`
 Also gives the bytecode instructions for a RAW socket, we are using a DGRAM
