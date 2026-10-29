@@ -38,9 +38,9 @@
 #define MAX_INTERFACE_LENGTH 64
 // Interface for data capture (from ifconfig)
 static char net_if[MAX_INTERFACE_LENGTH];
-// Minimal transfer unit
+// Minimal transfer unit, Needs to be larger than a single packet
 static int mtu;
-//8Kb, Needs to be comfortably larger than a single packet
+// 8Kb, Needs to be comfortably larger than a single packet
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
 static const unsigned int block_size = 4 * M;
@@ -118,7 +118,7 @@ static void init_pollfd(void)
 }
 
 /* ************************************************************************* */
-/* Socket Configuration */
+/* Socket functions */
 
 static error__t open_socket(void)
 {
@@ -160,7 +160,6 @@ static error__t open_socket(void)
             eth_socket, (struct sockaddr *)&my_addr,
             sizeof(struct sockaddr_ll)));
 
-
     return error;
 }
 
@@ -172,13 +171,13 @@ static error__t open_socket(void)
 //  |              |                          | UDP Header | UDP Payload |
 //  |--------------|--------------------------|--------------------------|
 //  ^              ^                          ^            ^
-// *th            *ip                        *udp_hdr     *payload
+// *pkt_hdr       *ip_hdr                   *udp_hdr     *payload
 
 static error__t decode_frames(
     struct tpacket_block_desc *block, struct fa_row *fa_buffer,
     uint64_t *timestamp, unsigned int *num_frames)
 {
-    struct tpacket3_hdr *th =
+    struct tpacket3_hdr *pkt_hdr =
         (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
 
     error__t error = ERROR_OK;
@@ -186,11 +185,11 @@ static error__t decode_frames(
         !interrupted && !error &&
         *num_frames > 0 && i < block->hdr.bh1.num_pkts; i++)
     {
-        struct iphdr *ip = (void *)th + th->tp_net;
-        if (ip->protocol == IPPROTO_UDP)
+        struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
+        if (ip_hdr->protocol == IPPROTO_UDP)
         {
             struct udphdr *udp_hdr =
-                (void *) ((uint8_t *)ip + (ptrdiff_t)ip->ihl * 4);
+                (void *) ((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl * 4);
             error = TEST_OK_(
                 ntohs(udp_hdr->len) - sizeof(*udp_hdr) == NETWORK_PACKET_SIZE,
                 "Malformed Packet");
@@ -203,7 +202,7 @@ static error__t decode_frames(
                 // Time for the next packet!
             }
         }
-        th = (void *) ((uint8_t *)th + th->tp_next_offset);
+        pkt_hdr = (void *) ((uint8_t *)pkt_hdr + pkt_hdr->tp_next_offset);
     }
     return error;
 }
