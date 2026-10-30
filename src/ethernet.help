@@ -1,0 +1,127 @@
+UDP Packet Filter:
+
+We are looking at layer 2 of the Ethernet II Packet structure.
+Eth2: https://en.wikipedia.org/wiki/Ethernet_frame#/media/File:Ethernet_Type_II_Frame_format.svg,
+IP  : https://en.wikipedia.org/wiki/IPv4#/media/File:IPv4_Packet-en.svg)
+
+Offset  Field
+(Bytes)
+0-5     Destination MAC
+6-11    Source MAC
+12-13   EtherType        <- ldh [12], must be 0x0800 (IPv4)
+14      IP version/IHL   (IP header starts here)
+15      DSCP/ECN
+16-17   Total length
+18-19   Identification
+20-21   Flags/Fragment offset
+22      TTL
+23      Protocol         <- ldb [23]
+24-25   Header checksum
+26-29   Source IP
+30-33   Destination IP
+
+BPF Engine Schema.
+A    32 bit wide accumulator
+X    32 bit wide X register
+M[]  16x32 wide misc registers aka “scratch memory store”
+
+Example BPF Byte code (For RAW packets).
+TCP. (from https://docs.kernel.org/networking/filter.html)
+ldh [12]            // Load half-word (16 bits) from offset 12 into A (etherType)
+jne #0x0800, drop   // If 0x800 != A then jmp to drop (dont accept packet) (0x800 is Ipv4 datagram)
+ldb [23]            // Load Byte from offset 23 into A (14 bytes for eth header + 9 for the IP protocol)
+jneq #6, drop       // If 6 != A then jmp to drop (dont accept packet) (6 is the TCP code)
+ret #-1             // return (oxFF... Accept all the packet)
+drop: ret #0        // On jmp to drop return 0
+
+=> UDP.
+ldh [12]            // Load half-word (16 bits) from offset 12 into A (etherType)
+jne #0x800, drop    // If 0x800 != A then jmp to drop (dont accept packet) (0x800 is Ipv4 datagram)
+ldb [23]            // Load Byte from offset 23 into A (14 bytes for eth header + 9 for the IP protocol)
+jneq #0x11, drop    // If 0x11 != A then jmp to drop (dont accept packet) (0x11 is the UDP code)
+ret #-1             // return (oxFF... Accept all the packet)
+drop: ret #0        // On jmp to drop return 0
+
+`sudo tcpdump -d 'ip and udp'`
+Also gives the bytecode instructions for a RAW socket, we are using a DGRAM
+socket so we dont see the eth header in the packet (it is still present in the
+block so have to skip past it), we have specified in the
+
+Look at <linux/bpf_common.h> for the definition of the instuctions for mapping
+of this to the struct sock_filter array.
+
+
+Note: The jumps (jt and jf are relative in the sock_filter array)
+
+
+
+Kernal Block description.
+
+                +-----------------------+ <-- block
+        ,       |        version        |
+        |       +-----------------------+
+        |       |     offset_to_priv    |
+        |       +-----------------------+ <-- block_hdr
+        |       |      block_status     |
+        |     | +-----------------------+
+        |     | |        num_pkts       |
+        |     | +-----------------------+
+        |     | |  offset_to_first_pkt  |--+
+        |     | +-----------------------+  |
+        |     | |        blk_len        |  |
+tpd    {      | +-----------------------+  |
+        |     | |                       |  |
+        | hdr{  |        seq_num        |  |
+        |     | |                       |  |
+        |     | +-----------------------+  |
+        |     | |                       |  |
+        |     | |      ts_first_pkt     |  |
+        |     | |                       |  |
+        |     | +-----------------------+  |
+        |     | |                       |  |
+        |     | |      ts_last_pkt      |  |
+        |     | |                       |  |
+        .       +-----------------------+<-+  packet +----------------------------+
+        |       |     tp_next_offset    |----------->|       tp_next_offset       |
+        |       +-----------------------+            +----------------------------+
+        |       |         tp_sec        |            |           tp_sec           |
+        |       +-----------------------+            +----------------------------+
+        |       |        tp_nsec        |            |          tp_nsec           |
+        |       +-----------------------+            +----------------------------+
+        |       |       tp_snaplen      |            |         tp_snaplen         |
+        |       +-----------------------+            +----------------------------+
+tp3hdr {        |         tp_len        |            |           tp_len           |
+        |       +-----------------------+            +----------------------------+
+        |       |       tp_status       |            |         tp_status          |
+        |       +-----------------------+            +----------------------------+
+        |       |   tp_mac  |  tp_net   |            |   tp_mac    |    tp_net    |
+        |     | +-----------+-----------+            +-------------+--------------+
+        |     | |       tp_rxhash       |            |         tp_rxhash          |
+        | hv1{  +-----------------------+            +----------------------------+
+        |     | |      tp_vlan_tci      |            |        tp_vlan_tci         |
+        |     | +- - - - - - - - - - - -+            +- - - - - - - - - - - - - - +
+                |   TPACKET_ALIGNMENT   |            |     TPACKET_ALIGNMENT      |
+                +- - - - - - - - - - - -+            +- - - - - - - - - - - - - - +
+                |                       |            |                            |
+                |   struct sockaddr_ll  |            |     struct sockaddr_ll     |
+                |                       |            |                            |
+                +-----------------------+            +----------------------------+
+                |                       |            |                            |
+                |      Packet Data      |            |        Packet Data         |
+                |                       |            |                            |
+                +-----------------------+            +----------------------------+
+hdr: tpacket_hdr_v1
+hv1: tpacket_hdr_variant1
+tpd: tpacket_block_desc
+tp3hdr: tpacket3_hdr
+
+
+Network Packet
+|--------------|--------------------------|--------------------------|
+|  MAC Header  |         IP Header        |       IPv4 Payload       |
+|--------------|--------------------------|--------------------------|
+|              |                          | UDP Header | UDP Payload |
+|--------------|--------------------------|--------------------------|
+^              ^                          ^            ^
+pkt_hdr       *ip_hdr                   *udp_hdr     *payload
+
