@@ -50,7 +50,7 @@ struct network_packet {
 #define PACKETS_PER_DATAGRAM (8192 / NETWORK_PACKET_SIZE)
 
 void decode_packet(
-    const struct network_packet *packet, struct fa_row *row);
+    const struct network_packet *packet, struct fa_row *row, size_t frame_size);
 
 /* Sniffer interface for gigabit ethernet. */
 error__t initialise_network(

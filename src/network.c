@@ -92,12 +92,12 @@ static void prepare_network_buffers(void)
 }
 
 void decode_packet(
-    const struct network_packet *packet, struct fa_row *row)
+    const struct network_packet *packet, struct fa_row *row, size_t frame_size)
 {
     /* As the data can be quite sparse, zero initialise the row. */
-    memset(row, 0, fa_frame_size);
+    memset(row, 0, frame_size);
     // What if fa_frame_size is greater than payload_size?
-    memcpy(row, packet->payload, fa_frame_size);
+    memcpy(row, packet->payload, frame_size);
     // for (int i = 0; i < NUM_VALUES; i++)
     //     log_message("0x%016lx", packet->payload[i]);
 }
@@ -111,7 +111,7 @@ static void decode_message(
     for (unsigned int i = 0; i < num_frames; i++)
     {
         const struct network_packet *packet = &buffer[i];
-        decode_packet(packet, row+i);
+        decode_packet(packet, row+i, fa_frame_size);
     }
 }
 

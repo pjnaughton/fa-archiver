@@ -34,8 +34,7 @@
 #include "ethernet.h"
 
 #define K  1024u
-
-#define M  (1024*1024)
+#define M  (1024u*1024u)
 
 #define MAX_INTERFACE_LENGTH 16
 // Interface for data capture (from ifconfig)
@@ -104,7 +103,7 @@ int eth_socket;
 
 struct pollfd pfd;
 
-volatile bool interrupted = false;
+static volatile sig_atomic_t interrupted = false;
 
 
 /* ************************************************************************* */
@@ -198,18 +197,23 @@ static error__t open_socket(void)
             sizeof(struct sockaddr_ll)));
 }
 
+static struct tpacket3_hdr *curr_packet = NULL;
+static unsigned int curr_idx = 0;
 
 static error__t decode_frames(
     struct tpacket_block_desc *block, struct fa_row *fa_buffer,
     uint64_t *timestamp, unsigned int *num_frames)
 {
+    error__t error = ERROR_OK;
+
     struct tpacket3_hdr *pkt_hdr =
+        curr_idx ?
+        curr_packet :
         (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
 
-    error__t error = ERROR_OK;
-    for (unsigned int i = 0;
+    for (;
         !interrupted && !error &&
-        *num_frames > 0 && i < block->hdr.bh1.num_pkts; i++)
+        *num_frames > 0 && curr_idx < block->hdr.bh1.num_pkts; curr_idx++)
     {
         struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
         struct udphdr *udp_hdr =
@@ -220,13 +224,17 @@ static error__t decode_frames(
         if (!error)
         {
             const struct network_packet *payload = (void *)(udp_hdr + 1);
-            decode_packet(payload, fa_buffer);
+            decode_packet(payload, fa_buffer, fa_frame_size);
             *num_frames -= 1;
             fa_buffer = (void *) fa_buffer + fa_frame_size;
             // Time for the next packet!
         }
         pkt_hdr = (void *) ((uint8_t *)pkt_hdr + pkt_hdr->tp_next_offset);
+        curr_packet = pkt_hdr;
     }
+    curr_idx %= block->hdr.bh1.num_pkts;
+    if (curr_idx == 0)
+        curr_packet = NULL;
     return error;
 }
 
@@ -248,13 +256,6 @@ static void analyse_stats(void)
 }
 
 
-static bool ready_to_read(struct tpacket_block_desc *bd)
-{
-    return __atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
-            TP_STATUS_USER;
-}
-
-
 /* ************************************************************************* */
 /* Sniffer Methods */
 
@@ -268,7 +269,7 @@ static error__t eth_sniffer_read(
     if (!error_report(retrieve_packet_stats()))
         analyse_stats();
 
-    unsigned int frames = (unsigned int) (block_size / fa_frame_size);
+    unsigned int frames = (unsigned int) (fa_block_size / fa_frame_size);
     error__t error = ERROR_OK;
     reader_active = true;
     while (!interrupted && !error && frames > 0)
@@ -276,13 +277,17 @@ static error__t eth_sniffer_read(
         struct tpacket_block_desc *bd = ring.rd[curr_block].iov_base;
 
         // Kernel signals the block is ready to be read
-        if (ready_to_read(bd))
+        if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
+            TP_STATUS_USER)
         {
-            // FIX:
-            // If we only partially read a block a frames is zero, then we loose
-            // the data inside of the block
             error = decode_frames(bd, fa_block, timestamp, &frames);
             *timestamp = get_timestamp();
+
+            // Must have ran out of frames for the block, dont flag the block
+            // as ready
+            if (curr_idx != 0)
+                continue;
+
             // Give the current block back to the kernel
             __atomic_store_n(
                 &bd->hdr.bh1.block_status, TP_STATUS_KERNEL,
