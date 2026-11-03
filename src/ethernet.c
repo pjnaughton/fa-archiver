@@ -1,5 +1,5 @@
-#include <asm-generic/socket.h>
 #include <stdio.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -41,7 +41,7 @@
 static char net_if[MAX_INTERFACE_LENGTH];
 // Minimal transfer unit, Needs to be larger than a single packet
 static int mtu;
-// 8Kb, Needs to be comfortably larger than a single packet
+// Needs to be comfortably larger than a single packet
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
 static const unsigned int block_size = 4 * M;
@@ -87,21 +87,21 @@ static unsigned int stats_len = sizeof(stats);
 
 // Using SOCK_DGRAM the start byte is the IP Header.
 // The jumps are relative
-struct sock_filter filter[] = {
+static struct sock_filter filter[] = {
     BPF_STMT(LDB, 9),                  // Load IP Protocol in K
     BPF_JUMP(JEQ, IPPROTO_UDP, 0, 1),  // Test if Ip Protocol is UDP
     ACCEPT_PACKET,
     REJECT_PACKET
 };
 
-struct sock_fprog bpf = {
+static struct sock_fprog bpf = {
     .len = ARRAY_SIZE(filter),
     .filter = filter
 };
 
-int eth_socket;
+static int eth_socket;
 
-struct pollfd pfd;
+static struct pollfd pfd;
 
 static volatile sig_atomic_t interrupted = false;
 
@@ -200,7 +200,7 @@ static error__t open_socket(void)
 static struct tpacket3_hdr *curr_packet = NULL;
 static unsigned int curr_idx = 0;
 
-static error__t decode_frames(
+static error__t decode_frame(
     struct tpacket_block_desc *block, struct fa_row *fa_buffer,
     uint64_t *timestamp, unsigned int *num_frames)
 {
@@ -260,7 +260,7 @@ static void analyse_stats(void)
 /* Sniffer Methods */
 
 static unsigned int curr_block = 0;
-volatile bool reader_active;
+static volatile bool reader_active;
 
 static error__t eth_sniffer_read(
     struct fa_row *fa_block, size_t fa_block_size, uint64_t *timestamp)
@@ -280,7 +280,7 @@ static error__t eth_sniffer_read(
         if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
             TP_STATUS_USER)
         {
-            error = decode_frames(bd, fa_block, timestamp, &frames);
+            error = decode_frame(bd, fa_block, timestamp, &frames);
             *timestamp = get_timestamp();
 
             // Must have ran out of frames for the block, dont flag the block
@@ -328,7 +328,7 @@ static error__t eth_sniffer_interrupt(void)
 }
 
 
-struct sniffer_context eth_sniffer = {
+static struct sniffer_context eth_sniffer = {
     .read = eth_sniffer_read,
     .reset = eth_sniffer_reset,
     .interrupt = eth_sniffer_interrupt,
