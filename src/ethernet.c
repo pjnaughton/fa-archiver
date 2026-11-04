@@ -197,7 +197,7 @@ static error__t open_socket(void)
             sizeof(struct sockaddr_ll)));
 }
 
-static struct tpacket3_hdr *curr_packet = NULL;
+static struct udphdr *curr_packet = NULL;
 static unsigned int curr_idx = 0;
 
 static error__t decode_frame(
@@ -207,30 +207,39 @@ static error__t decode_frame(
     error__t error = ERROR_OK;
 
     struct tpacket3_hdr *pkt_hdr =
-        curr_idx ?
-        curr_packet :
         (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
+    size_t packet_offset = pkt_hdr->tp_next_offset;
 
-    for (;
-        !interrupted && !error &&
-        *num_frames > 0 && curr_idx < block->hdr.bh1.num_pkts; curr_idx++)
+    struct udphdr *udp_packet;
+    if (curr_idx)
+        udp_packet = curr_packet;
+    else
     {
         struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
-        struct udphdr *udp_hdr =
+        udp_packet =
             (void *) ((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
+    }
+
+    while(!interrupted && !error &&
+        *num_frames > 0 && curr_idx < block->hdr.bh1.num_pkts)
+    {
         error = TEST_OK_(
-            ntohs(udp_hdr->len) - sizeof(*udp_hdr) == NETWORK_PACKET_SIZE,
+            ntohs(udp_packet->len) - sizeof(*udp_packet) == NETWORK_PACKET_SIZE,
             "Malformed Packet");
         if (!error)
         {
-            const struct network_packet *payload = (void *)(udp_hdr + 1);
+            const struct network_packet *payload = (void *)(udp_packet + 1);
+
             decode_packet(payload, fa_buffer, fa_frame_size);
+
             *num_frames -= 1;
             fa_buffer = (void *) fa_buffer + fa_frame_size;
             // Time for the next packet!
         }
-        pkt_hdr = (void *) ((uint8_t *)pkt_hdr + pkt_hdr->tp_next_offset);
-        curr_packet = pkt_hdr;
+        udp_packet = (void *) ((uint8_t *)udp_packet + packet_offset);
+
+        curr_packet = udp_packet;
+        curr_idx++;
     }
     curr_idx %= block->hdr.bh1.num_pkts;
     if (curr_idx == 0)
@@ -265,29 +274,26 @@ static volatile bool reader_active;
 static error__t eth_sniffer_read(
     struct fa_row *fa_block, size_t fa_block_size, uint64_t *timestamp)
 {
-
     if (!error_report(retrieve_packet_stats()))
         analyse_stats();
 
-    unsigned int frames = (unsigned int) (fa_block_size / fa_frame_size);
+    unsigned int remaining_frames =
+        (unsigned int) (fa_block_size / fa_frame_size);
     error__t error = ERROR_OK;
     reader_active = true;
-    while (!interrupted && !error && frames > 0)
+    while (!interrupted && !error && remaining_frames > 0)
     {
         struct tpacket_block_desc *bd = ring.rd[curr_block].iov_base;
-
         // Kernel signals the block is ready to be read
         if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
             TP_STATUS_USER)
         {
-            error = decode_frame(bd, fa_block, timestamp, &frames);
+            error = decode_frame(bd, fa_block, timestamp, &remaining_frames);
             *timestamp = get_timestamp();
-
             // Must have ran out of frames for the block, dont flag the block
             // as ready
             if (curr_idx != 0)
                 continue;
-
             // Give the current block back to the kernel
             __atomic_store_n(
                 &bd->hdr.bh1.block_status, TP_STATUS_KERNEL,
