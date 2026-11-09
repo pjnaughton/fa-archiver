@@ -70,10 +70,3 @@ void initialise_transform(
 // !!!!!!
 // Not right.  Returns DD data area.
 const struct decimated_data *_const get_dd_area(void);
-
-
-void transpose_line(
-    const struct fa_entry *input, struct fa_entry *output);
-
-void decimate_block(const void *read_block);
-

@@ -74,8 +74,8 @@ static struct decimated_data *dd_area;
 static unsigned int events_fa_id;           // Input id or -1
 static unsigned int events_fa_id_output;    // Output id or -1
 
-/* Numbers of normal and decimated samples in a single input block. */
-static unsigned int input_frame_count;
+/* Numbers of normal and decimated samples per entry in a single input block. */
+static unsigned int input_line_count;
 static unsigned int input_decimation_count;
 
 /* This lock guards access to header->current_major_block, or to be precise,
@@ -117,8 +117,8 @@ static inline struct decimated_data *d_block(unsigned int id)
  * written, returns true iff the block is now full. */
 static bool advance_block(void)
 {
-    fa_offset += input_frame_count;
-    d_offset += input_frame_count >> header->first_decimation_log2;
+    fa_offset += input_line_count;
+    d_offset += input_line_count >> header->first_decimation_log2;
     return fa_offset >= header->major_sample_count;
 }
 
@@ -158,7 +158,6 @@ static void initialise_io_buffer(void)
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Block transpose. */
-
 
 
 /* Inserts a single input block of FA sniffer frames to the major block.
@@ -408,7 +407,7 @@ static struct fa_accum *double_accumulators;
 
 /* Converts a row of N FA entries into a single entry by computing the mean,
  * min, max and standard deviation of the row. */
-static void decimate_row_one(
+static void decimate_segment(
     const struct fa_entry *input, struct decimated_data *output,
     struct fa_accum *double_accum, unsigned int N_log2)
 {
@@ -418,7 +417,7 @@ static void decimate_row_one(
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
     {
         accum_xy(&accum, input);
-        input += header->fa_entry_count;
+        input += 1;
     }
     compute_result(&accum, N_log2, output);
 
@@ -426,7 +425,7 @@ static void decimate_row_one(
 }
 
 
-static void decimate_column(
+static void decimate_row(
     unsigned int id,
     const struct fa_entry *input, struct decimated_data *output,
     struct fa_accum *double_accums)
@@ -437,22 +436,24 @@ static void decimate_column(
             decimate_events(
                 input, output, double_accums, header->first_decimation_log2);
         else
-            decimate_column_one(
+            decimate_segment(
                 input, output, double_accums, header->first_decimation_log2);
-        input += header->fa_entry_count << header->first_decimation_log2;
+        input += 1 << header->first_decimation_log2;
         output += 1;
     }
 }
 
-static void decimate_block(const void *read_block)
+
+static void decimate_block(const void *input_block)
 {
     unsigned int written = 0;
+    size_t line_size = header->fa_entry_count * FA_ENTRY_SIZE;
     for (unsigned int id = 0; id < header->fa_entry_count; id ++)
     {
         if (test_mask_bit(&header->archive_mask, id))
         {
-            decimate_column(
-                id, read_block + FA_ENTRY_SIZE * id, d_block(written),
+            decimate_row(
+                id, input_block + id * line_size, d_block(written),
                 &double_accumulators[written]);
             written += 1;
         }
@@ -655,7 +656,7 @@ static void reset_index(void)
 
 static void initialise_index(void)
 {
-    timestamp_count = (int) (header->major_sample_count / input_frame_count);
+    timestamp_count = (int) (header->major_sample_count / input_line_count);
     timestamp_array = malloc(sizeof(int) * (size_t) timestamp_count);
     timestamp_index = 0;
 }
@@ -867,18 +868,20 @@ const struct decimated_data *get_dd_area(void)
  * buffer, transposing for efficient read and generating decimations as
  * appropriate.  Schedules write to disk as appropriate when buffer is full
  * enough. */
+
 void process_block(const void *input_block, uint64_t timestamp)
 {
     if (input_block)
     {
         index_minor_block(input_block, timestamp);
-        transpose_block(block);
-        decimate_block(block);
+        insert_transposed_block(input_block);
+        decimate_block(input_block);
         bool must_write = advance_block();
         unsigned int decimation = 1U << (
             header->first_decimation_log2 + header->second_decimation_log2);
         if ((fa_offset & (decimation - 1)) == 0)
             double_decimate_block();
+
         if (must_write)
         {
             WITH_MUTEX(transform_mutex)
@@ -909,9 +912,9 @@ void initialise_transform(
     dd_area = dd_area_;
     events_fa_id = events_fa_id_;
 
-    input_frame_count =
+    input_line_count =
         header->input_block_size / header->fa_entry_count / FA_ENTRY_SIZE;
-    input_decimation_count = input_frame_count >> header->first_decimation_log2;
+    input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);
     initialise_double_decimation();
