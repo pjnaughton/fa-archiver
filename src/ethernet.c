@@ -192,18 +192,25 @@ static error__t open_socket(void)
 }
 
 
-static struct udphdr *curr_packet = NULL;
-static unsigned int curr_idx = 0;
-
 /* To make reading of individual BPMs more efficient (the usual usage) we
  * transpose frames into individual BPMs  */
-static inline void transpose_line(
-    const struct fa_entry *input, struct fa_entry *output,
-    unsigned int num_cols)
+
+// Number of lines to collect before transposing
+#define BATCH 16
+
+/* Transpose a block of lines into output */
+static void transpose_batch(
+    const struct fa_entry **line_batch, struct fa_entry *output,
+    unsigned int batch_size, size_t num_cols)
 {
-    for (unsigned int i = 0; i < fa_entry_count; i++)
-        output[(size_t)i*num_cols] = input[i];
+    for (unsigned i = 0; i < fa_entry_count; i++)
+        for (unsigned f = 0; f < batch_size; f++)
+            output[(size_t)i * num_cols + f] = line_batch[f][i];
 }
+
+
+static struct udphdr *curr_packet = NULL;
+static unsigned int curr_idx = 0;
 
 
 static error__t decode_block(
@@ -226,6 +233,9 @@ static error__t decode_block(
             (void *) ((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
     }
 
+    const struct fa_entry *batch[BATCH];
+    unsigned int batch_idx = 0;
+
     while(!interrupted && !error &&
         *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
     {
@@ -237,9 +247,14 @@ static error__t decode_block(
             const struct network_packet *packet_payload =
                 (void *)(udp_packet + 1);
             const struct fa_entry *packet_data = packet_payload->payload;
-            transpose_line(packet_data, (void *) fa_buffer, lines_wanted);
-            fa_buffer = (void *)fa_buffer + FA_ENTRY_SIZE;
-
+            batch[batch_idx++] = packet_data;
+            if (batch_idx == BATCH)
+            {
+                transpose_batch(
+                    batch, (void *)fa_buffer, batch_idx, lines_wanted);
+                batch_idx = 0;
+                fa_buffer = (void *)fa_buffer + BATCH * FA_ENTRY_SIZE;
+            }
             *lines_read += 1;
             // Time for the next packet!
         }
@@ -251,6 +266,14 @@ static error__t decode_block(
     curr_idx %= block->hdr.bh1.num_pkts;
     if (curr_idx == 0)
         curr_packet = NULL;
+    // Transpose the remaining packets
+    else
+    {
+        transpose_batch(
+            batch, (void *)fa_buffer, batch_idx, lines_wanted);
+        fa_buffer = (void *)fa_buffer + BATCH * FA_ENTRY_SIZE;
+    }
+
     return error;
 }
 

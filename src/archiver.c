@@ -151,10 +151,10 @@ static void usage(void)
 "    -U   Use network as data source (Specify port using -S)\n"
 "    -E   Use ethernet network interface as data source (Zero-copy; Specify \n"
 "             interface using -I)\n"
-"    -S:  If -U set: Specify the data source socket (default 2048)\n"
-"    -I:  Specify ethernet interface (Default 'lo')\n"
+"    -S:  If -U set: Specify the data source socket (default %u)\n"
+"    -I:  Specify ethernet interface (Default '%s')\n"
 "    -N   Run without data source, archive effectively read-only\n"
-        , argv0, buffer_blocks);
+        , argv0, buffer_blocks, network_port, network_interface);
 }
 
 
