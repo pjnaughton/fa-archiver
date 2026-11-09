@@ -201,15 +201,15 @@ static error__t open_socket(void)
 /* Transpose a block of lines into output */
 static void transpose_batch(
     const struct fa_entry **line_batch, struct fa_entry *output,
-    unsigned int batch_size, size_t num_cols)
+    unsigned int batch_size, size_t num_cols, size_t offset)
 {
     for (unsigned i = 0; i < fa_entry_count; i++)
         for (unsigned f = 0; f < batch_size; f++)
-            output[(size_t)i * num_cols + f] = line_batch[f][i];
+            output[(size_t)i * num_cols + offset + f] = line_batch[f][i];
 }
 
 
-static struct udphdr *curr_packet = NULL;
+static struct tpacket3_hdr *curr_packet = NULL;
 static unsigned int curr_idx = 0;
 
 
@@ -220,18 +220,9 @@ static error__t decode_block(
     error__t error = ERROR_OK;
 
     struct tpacket3_hdr *pkt_hdr =
-        (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
-    size_t packet_offset = pkt_hdr->tp_next_offset;
-
-    struct udphdr *udp_packet;
-    if (curr_idx)
-        udp_packet = curr_packet;
-    else
-    {
-        struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
-        udp_packet =
-            (void *) ((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
-    }
+            curr_idx ?
+            curr_packet :
+            (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
 
     const struct fa_entry *batch[BATCH];
     unsigned int batch_idx = 0;
@@ -239,6 +230,9 @@ static error__t decode_block(
     while(!interrupted && !error &&
         *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
     {
+        struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
+        struct udphdr *udp_packet =
+            (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
         error = TEST_OK_(
             ntohs(udp_packet->len) - sizeof(*udp_packet) == NETWORK_PACKET_SIZE,
             "Malformed Packet");
@@ -248,31 +242,29 @@ static error__t decode_block(
                 (void *)(udp_packet + 1);
             const struct fa_entry *packet_data = packet_payload->payload;
             batch[batch_idx++] = packet_data;
+            *lines_read += 1;
             if (batch_idx == BATCH)
             {
                 transpose_batch(
-                    batch, (void *)fa_buffer, batch_idx, lines_wanted);
+                    batch, (void *)fa_buffer, batch_idx,
+                    lines_wanted, *lines_read - batch_idx);
                 batch_idx = 0;
-                fa_buffer = (void *)fa_buffer + BATCH * FA_ENTRY_SIZE;
             }
-            *lines_read += 1;
             // Time for the next packet!
         }
-        udp_packet = (void *) ((uint8_t *)udp_packet + packet_offset);
+        pkt_hdr = (void *) ((uint8_t *)pkt_hdr + pkt_hdr->tp_next_offset);
 
-        curr_packet = udp_packet;
+        curr_packet = pkt_hdr;
         curr_idx++;
     }
+    if (batch_idx)
+         transpose_batch(
+            batch, (void *)fa_buffer, batch_idx,
+            lines_wanted, *lines_read - batch_idx);
     curr_idx %= block->hdr.bh1.num_pkts;
     if (curr_idx == 0)
         curr_packet = NULL;
     // Transpose the remaining packets
-    else
-    {
-        transpose_batch(
-            batch, (void *)fa_buffer, batch_idx, lines_wanted);
-        fa_buffer = (void *)fa_buffer + BATCH * FA_ENTRY_SIZE;
-    }
 
     return error;
 }
