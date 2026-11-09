@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdio.h>
 #include <signal.h>
 #include <stddef.h>
@@ -39,8 +40,6 @@
 #define MAX_INTERFACE_LENGTH 16
 // Interface for data capture (from ifconfig)
 static char net_if[MAX_INTERFACE_LENGTH];
-// Minimal transfer unit, Needs to be larger than a single packet
-static int mtu;
 // Needs to be comfortably larger than a single packet
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
@@ -52,7 +51,7 @@ static const unsigned int block_size = 4 * M;
 static const unsigned int block_nr = 64;
 static const unsigned int frame_nr = (block_size / frame_size) * block_nr;
 
-static size_t fa_frame_size;
+static unsigned int fa_entry_count;
 
 struct ring {
     struct iovec *rd;
@@ -110,7 +109,7 @@ static volatile sig_atomic_t interrupted = false;
 /* IO Buffers */
 
 
-static void init_ring_size(void)
+static void init_ring(void)
 {
     memset(&ring, 0, sizeof(ring));
     struct tpacket_req3 *req = &(ring.req);
@@ -176,10 +175,6 @@ static error__t open_socket(void)
         TEST_IO(
             ioctl(eth_socket, SIOCGIFINDEX, &s_ifr))  ?:
         DO(my_addr.sll_ifindex = s_ifr.ifr_ifindex)  ?:
-        /* Set MTU */
-        IF(mtu,
-            DO(s_ifr.ifr_mtu = mtu)  ?:
-            TEST_IO(ioctl(eth_socket, SIOCSIFMTU, &s_ifr)))  ?:
         /* Set the UDP Packet filter */
         TEST_IO(setsockopt(
             eth_socket, SOL_SOCKET, SO_ATTACH_FILTER, &bpf, sizeof(bpf)))  ?:
@@ -191,18 +186,29 @@ static error__t open_socket(void)
         TEST_IO(setsockopt(
             eth_socket, SOL_PACKET, PACKET_RX_RING,
             &ring.req, sizeof(ring.req)))  ?:
-
         TEST_IO(bind(
             eth_socket, (struct sockaddr *)&my_addr,
             sizeof(struct sockaddr_ll)));
 }
 
+
 static struct udphdr *curr_packet = NULL;
 static unsigned int curr_idx = 0;
 
-static error__t decode_frame(
+/* To make reading of individual BPMs more efficient (the usual usage) we
+ * transpose frames into individual BPMs  */
+static inline void transpose_line(
+    const struct fa_entry *input, struct fa_entry *output,
+    unsigned int num_cols)
+{
+    for (unsigned int i = 0; i < fa_entry_count; i++)
+        output[(size_t)i*num_cols] = input[i];
+}
+
+
+static error__t decode_block(
     struct tpacket_block_desc *block, struct fa_row *fa_buffer,
-    uint64_t *timestamp, unsigned int *num_frames)
+    uint64_t *timestamp, unsigned int lines_wanted, unsigned int *lines_read)
 {
     error__t error = ERROR_OK;
 
@@ -221,19 +227,20 @@ static error__t decode_frame(
     }
 
     while(!interrupted && !error &&
-        *num_frames > 0 && curr_idx < block->hdr.bh1.num_pkts)
+        *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
     {
         error = TEST_OK_(
             ntohs(udp_packet->len) - sizeof(*udp_packet) == NETWORK_PACKET_SIZE,
             "Malformed Packet");
         if (!error)
         {
-            const struct network_packet *payload = (void *)(udp_packet + 1);
+            const struct network_packet *packet_payload =
+                (void *)(udp_packet + 1);
+            const struct fa_entry *packet_data = packet_payload->payload;
+            transpose_line(packet_data, (void *) fa_buffer, lines_wanted);
+            fa_buffer = (void *)fa_buffer + FA_ENTRY_SIZE;
 
-            decode_packet(payload, fa_buffer, fa_frame_size);
-
-            *num_frames -= 1;
-            fa_buffer = (void *) fa_buffer + fa_frame_size;
+            *lines_read += 1;
             // Time for the next packet!
         }
         udp_packet = (void *) ((uint8_t *)udp_packet + packet_offset);
@@ -248,19 +255,14 @@ static error__t decode_frame(
 }
 
 
-static error__t retrieve_packet_stats(void)
+static error__t analyse_stats(void)
 {
     return
         TEST_IO_(getsockopt(
             eth_socket, SOL_PACKET, PACKET_STATISTICS, &stats, &stats_len),
-            "Failed to retrieve packet statistics");
-}
-
-
-static void analyse_stats(void)
-{
-    if (stats.tp_drops > 0)
-        log_error("%d Packets have been dropped since last read",
+            "Failed to retrieve packet statistics")  ?:
+        TEST_OK_(stats.tp_drops == 0,
+            "%d Packets have been dropped since last read",
             stats.tp_drops);
 }
 
@@ -274,31 +276,34 @@ static volatile bool reader_active;
 static error__t eth_sniffer_read(
     struct fa_row *fa_block, size_t fa_block_size, uint64_t *timestamp)
 {
-    if (!error_report(retrieve_packet_stats()))
-        analyse_stats();
+    error_report(analyse_stats());
 
-    unsigned int remaining_frames =
-        (unsigned int) (fa_block_size / fa_frame_size);
+    unsigned int lines_wanted =
+        (unsigned int) fa_block_size / fa_entry_count / FA_ENTRY_SIZE;
+
     error__t error = ERROR_OK;
     reader_active = true;
-    while (!interrupted && !error && remaining_frames > 0)
+    unsigned int lines_read = 0;
+    while (!interrupted && !error && lines_read < lines_wanted)
     {
         struct tpacket_block_desc *bd = ring.rd[curr_block].iov_base;
         // Kernel signals the block is ready to be read
         if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
             TP_STATUS_USER)
         {
-            error = decode_frame(bd, fa_block, timestamp, &remaining_frames);
+            error = decode_block(
+                bd, fa_block, timestamp, lines_wanted, &lines_read);
             *timestamp = get_timestamp();
-            // Must have ran out of frames for the block, dont flag the block
-            // as ready
-            if (curr_idx != 0)
-                continue;
-            // Give the current block back to the kernel
-            __atomic_store_n(
-                &bd->hdr.bh1.block_status, TP_STATUS_KERNEL,
-                __ATOMIC_RELEASE);
-            curr_block = (curr_block + 1) % ring.req.tp_block_nr;
+            // Must have read all lines inside of input read block. hand the
+            // block back to the kernel for writing, move onto reading the next.
+            if (curr_idx == 0)
+            {
+                // Give the current block back to the kernel
+                __atomic_store_n(
+                    &bd->hdr.bh1.block_status, TP_STATUS_KERNEL,
+                    __ATOMIC_RELEASE);
+                curr_block = (curr_block + 1) % ring.req.tp_block_nr;
+            }
         }
         else
             error = TEST_IO(poll(&pfd, 1, 1));
@@ -342,15 +347,15 @@ static struct sniffer_context eth_sniffer = {
 };
 
 error__t initialise_ethernet(
-    unsigned int fa_entry_count, const char *interface,
+    unsigned int _fa_entry_count, const char *interface,
     const struct sniffer_context **context)
 {
-    fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
+    fa_entry_count = _fa_entry_count;
     return
         TEST_OK_(strlen(interface) < MAX_INTERFACE_LENGTH,
             "Network interface name is too long")  ?:
         TEST_OK(strncpy(net_if, interface, MAX_INTERFACE_LENGTH - 1))  ?:
-        DO(init_ring_size())  ?:
+        DO(init_ring())  ?:
         open_socket()  ?:
         map_io_buffers()  ?:
         DO(init_pollfd())  ?:

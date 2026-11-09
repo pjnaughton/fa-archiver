@@ -159,36 +159,21 @@ static void initialise_io_buffer(void)
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Block transpose. */
 
-/* To make reading of individual BPMs more efficient (the usual usage) we
- * transpose frames into individual BPMs until we've assembled a complete
- * collection of disk blocks (determined by output_block_size). */
 
 
-static void transpose_column(
-    const struct fa_entry *input, struct fa_entry *output)
-{
-    for (unsigned int i = input_frame_count; i > 0; i--)
-    {
-        *output ++ = *input;
-        input += header->fa_entry_count;
-    }
-}
-
-
-/* Processes a single input block of FA sniffer frames.  Each BPM is written to
- * its own output block.  True is returned iff the transposed buffer set is full
- * and is ready to be written out. */
-static void transpose_block(const void *read_block)
+/* Inserts a single input block of FA sniffer frames to the major block.
+ * Each BPM is written to its own output block. */
+static void insert_transposed_block(const void *input_block)
 {
     /* For the moment forget about being too clever about the impact of
      * transposing data on the cache.  We copy one column at a time. */
     unsigned int written = 0;
+    size_t line_size = header->fa_entry_count * FA_ENTRY_SIZE;
     for (unsigned int id = 0; id < header->fa_entry_count; id ++)
     {
         if (test_mask_bit(&header->archive_mask, id))
         {
-            transpose_column(
-                read_block + FA_ENTRY_SIZE * id, fa_block(written));
+            memcpy(fa_block(written), input_block + id * line_size, line_size);
             written += 1;
         }
     }
@@ -421,9 +406,9 @@ static void compute_events_result(
 static struct fa_accum *double_accumulators;
 
 
-/* Converts a column of N FA entries into a single entry by computing the mean,
- * min, max and standard deviation of the column. */
-static void decimate_column_one(
+/* Converts a row of N FA entries into a single entry by computing the mean,
+ * min, max and standard deviation of the row. */
+static void decimate_row_one(
     const struct fa_entry *input, struct decimated_data *output,
     struct fa_accum *double_accum, unsigned int N_log2)
 {
@@ -882,11 +867,11 @@ const struct decimated_data *get_dd_area(void)
  * buffer, transposing for efficient read and generating decimations as
  * appropriate.  Schedules write to disk as appropriate when buffer is full
  * enough. */
-void process_block(const void *block, uint64_t timestamp)
+void process_block(const void *input_block, uint64_t timestamp)
 {
-    if (block)
+    if (input_block)
     {
-        index_minor_block(block, timestamp);
+        index_minor_block(input_block, timestamp);
         transpose_block(block);
         decimate_block(block);
         bool must_write = advance_block();
@@ -901,7 +886,6 @@ void process_block(const void *block, uint64_t timestamp)
                 write_major_block();
                 advance_index();
             }
-
             madvise_double_decimation();
         }
     }
