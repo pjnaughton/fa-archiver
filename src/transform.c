@@ -184,73 +184,10 @@ static void insert_transposed_block(const void *input_block)
 /* Support for variance calculation. */
 
 /* To avoid overflow and to support the incremental calculation of variance we
- * need to use a long accumulator.  Unfortunately on 32 bit systems we have no
- * intrinsic support for 128 bit integers, so we need some conditional
- * compilation here.
- *    The only operations we need are accumulation (of 64 and 128 bit
+ * need to use a long accumulator.
+*  The only operations we need are accumulation (of 64 and 128 bit
  * intermediates) and shifting out the result. */
 
-#ifdef __i386__
-/* Only have 64 bit integers, need to emulate the 128 bit accumulator. */
-
-struct uint128 { uint64_t low; uint64_t high; };
-typedef struct uint128 uint128_t;
-
-/* It's really rather annoying, there doesn't seem to be any good way other than
- * resorting to the assembler below to efficiently compute with 128 bit numbers.
- * The principal problem is that the carry is inaccessible.  The alternative
- * trick of writing:
- *      acc->low += val; if (acc->low < val) acc->high += 1;
- * generates horrible code.
- *
- * Some notes on the assembler constraints, because the documentation can be a
- * bit opaque and some of the interactions are quite subtle:
- *
- *  1.  The form of the asm statement is
- *          __asm__(<code> : <outputs> : <inputs> : <effects>)
- *  2.  We must at least specify "m"(*acc) otherwise the code can end up being
- *      discarded (as having no significant side effects).
- *  3.  The "=&r"(t) output assigns a temporary register.  The & ensures that
- *      this register doesn't overlap with any of the input registers.
- *  4.  The register modifier = is used for an output which is written without
- *      being read, + is used for an output which is also read. */
-
-static void accum128_64(uint128_t *acc, uint64_t val)
-{
-    __asm__(
-        "addl   %[vall], 0(%[acc])" "\n\t"
-        "adcl   %[valh], 4(%[acc])" "\n\t"
-        "adcl   $0, 8(%[acc])" "\n\t"
-        "adcl   $0, 12(%[acc])"
-        :
-        : [acc] "r" (acc), "m" (*acc),
-          [vall] "r" ((uint32_t) val), [valh] "r" ((uint32_t) (val >> 32))
-        : "cc" );
-}
-
-static void accum128_128(uint128_t *acc, const uint128_t *val)
-{
-    int t;
-    __asm__(
-        "movl   0(%[val]), %[t]" "\n\t"
-        "addl   %[t], 0(%[acc])" "\n\t"
-        "movl   4(%[val]), %[t]" "\n\t"
-        "adcl   %[t], 4(%[acc])" "\n\t"
-        "movl   8(%[val]), %[t]" "\n\t"
-        "adcl   %[t], 8(%[acc])" "\n\t"
-        "movl   12(%[val]), %[t]" "\n\t"
-        "adcl   %[t], 12(%[acc])"
-        : [t] "=&r" (t), "+m" (*acc)
-        : [acc] "r" (acc), [val] "r" (val), "m" (*val)
-        : "cc" );
-}
-
-static uint64_t sr128(uint128_t *acc, unsigned int shift)
-{
-    return (acc->low >> shift) | (acc->high << (64 - shift));
-}
-
-#else
 /* Assume built-in 128 bit integers. */
 
 typedef __uint128_t uint128_t;
@@ -269,8 +206,6 @@ static uint64_t sr128(uint128_t *acc, unsigned int shift)
 {
     return (uint64_t) (*acc >> shift);
 }
-
-#endif
 
 
 /* The calculation of variance is really rather delicate, as it is enormously
