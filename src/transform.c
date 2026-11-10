@@ -89,6 +89,11 @@ static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t page_size;    // 4096
 
 
+/* Count of IDs being stored. */
+static unsigned int output_id_count;
+/* Holds index of the row in the input block of the BPM's which are captured */
+static unsigned int *capture_mask;
+
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Buffered IO support. */
@@ -155,6 +160,18 @@ static void initialise_io_buffer(void)
 }
 
 
+static void initialise_mask(void)
+{
+    capture_mask = CALLOC(typeof(*capture_mask), output_id_count);
+    unsigned int tally = 0;
+    for (unsigned int i = 0;
+        i < header->fa_entry_count && tally < output_id_count; i++)
+    {
+        if (test_mask_bit(&header->archive_mask, i))
+        capture_mask[tally++] = i;
+    }
+}
+
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Block transpose. */
@@ -166,16 +183,9 @@ static void insert_transposed_block(const void *input_block)
 {
     /* For the moment forget about being too clever about the impact of
      * transposing data on the cache.  We copy one column at a time. */
-    unsigned int written = 0;
     size_t line_size = header->fa_entry_count * FA_ENTRY_SIZE;
-    for (unsigned int id = 0; id < header->fa_entry_count; id ++)
-    {
-        if (test_mask_bit(&header->archive_mask, id))
-        {
-            memcpy(fa_block(written), input_block + id * line_size, line_size);
-            written += 1;
-        }
-    }
+    for (unsigned int id = 0; id < output_id_count; id ++)
+        memcpy(fa_block(id), input_block + capture_mask[id]*line_size, line_size);
 }
 
 
@@ -381,18 +391,11 @@ static void decimate_row(
 
 static void decimate_block(const void *input_block)
 {
-    unsigned int written = 0;
     size_t line_size = header->fa_entry_count * FA_ENTRY_SIZE;
-    for (unsigned int id = 0; id < header->fa_entry_count; id ++)
-    {
-        if (test_mask_bit(&header->archive_mask, id))
-        {
-            decimate_row(
-                id, input_block + id * line_size, d_block(written),
-                &double_accumulators[written]);
-            written += 1;
-        }
-    }
+    for (unsigned int id = 0; id < output_id_count; id ++)
+        decimate_row(
+            capture_mask[id], input_block + capture_mask[id] * line_size, d_block(id),
+            &double_accumulators[id]);
 }
 
 
@@ -402,8 +405,6 @@ static void decimate_block(const void *input_block)
 
 /* Current offset into DD data area. */
 static unsigned int dd_offset;
-/* Count of IDs being stored. */
-static unsigned int output_id_count;
 /* Array of previously madvised addresses. */
 static void **madvise_array;
 
@@ -855,4 +856,5 @@ void initialise_transform(
     initialise_double_decimation();
     initialise_io_buffer();
     initialise_index();
+    initialise_mask();
 }
