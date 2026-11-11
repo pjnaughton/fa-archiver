@@ -162,14 +162,15 @@ static void initialise_io_buffer(void)
 
 static void initialise_mask(void)
 {
-    capture_mask = CALLOC(typeof(*capture_mask), output_id_count);
+    capture_mask = malloc(output_id_count * sizeof(unsigned int));
     unsigned int tally = 0;
     for (unsigned int i = 0;
         i < header->fa_entry_count && tally < output_id_count; i++)
     {
         if (test_mask_bit(&header->archive_mask, i))
-        capture_mask[tally++] = i;
+            capture_mask[tally++] = i;
     }
+    ASSERT_OK(tally == output_id_count);
 }
 
 
@@ -183,9 +184,14 @@ static void insert_transposed_block(const void *input_block)
 {
     /* For the moment forget about being too clever about the impact of
      * transposing data on the cache.  We copy one column at a time. */
-    size_t line_size = header->fa_entry_count * FA_ENTRY_SIZE;
+
+    // The data is already transposed so each line corresponds to the same fa
+    // entry
+    size_t row_size = input_line_count * FA_ENTRY_SIZE;
     for (unsigned int id = 0; id < output_id_count; id ++)
-        memcpy(fa_block(id), input_block + capture_mask[id]*line_size, line_size);
+    {
+        memcpy(fa_block(id), input_block + capture_mask[id]*row_size, row_size);
+    }
 }
 
 
@@ -391,10 +397,10 @@ static void decimate_row(
 
 static void decimate_block(const void *input_block)
 {
-    size_t line_size = header->fa_entry_count * FA_ENTRY_SIZE;
+    size_t row_size = input_line_count * FA_ENTRY_SIZE;
     for (unsigned int id = 0; id < output_id_count; id ++)
         decimate_row(
-            capture_mask[id], input_block + capture_mask[id] * line_size, d_block(id),
+            capture_mask[id], input_block + capture_mask[id] * row_size, d_block(id),
             &double_accumulators[id]);
 }
 
