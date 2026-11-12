@@ -383,7 +383,7 @@ static void decimate_row(
 {
     for (unsigned int i = 0; i < input_decimation_count; i ++)
     {
-        if (id == events_fa_id)
+        if (unlikely(id == events_fa_id))
             decimate_events(
                 input, output, double_accums, header->first_decimation_log2);
         else
@@ -426,7 +426,7 @@ static void double_decimate_block(void)
 
     for (unsigned int i = 0; i < output_id_count; i ++)
     {
-        if (i == events_fa_id_output)
+        if (unlikely(i == events_fa_id_output))
             compute_events_result(&double_accumulators[i], output);
         else
             compute_result(&double_accumulators[i], decimation_log2, output);
