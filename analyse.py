@@ -4,11 +4,7 @@ import statistics as s
 import sys
 
 
-def main():
-    str = sys.stdin.read()
-    i_list = [int(val) for val in str.replace("\n", " ").split()]
-    print(f"Mean: {s.mean(i_list)}, stddev: {s.stdev(i_list)}, max: {max(i_list)}, min: {min(i_list)}")
-
-if '__name__' == '__main__':
-    main()
+str_ = sys.stdin.read()
+i_list = [int(val) for val in str_.replace("\n", " ").split()][1:]
+print(f"Mean: {int(s.mean(i_list))}, stddev: {int(s.stdev(i_list))}, max: {max(i_list)}, min: {min(i_list)}")
 

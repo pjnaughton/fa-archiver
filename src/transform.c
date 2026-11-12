@@ -807,9 +807,9 @@ const struct decimated_data *get_dd_area(void)
 
 
 /* Processes a single block of raw frames read from the internal circular
- * buffer, transposing for efficient read and generating decimations as
- * appropriate.  Schedules write to disk as appropriate when buffer is full
- * enough. */
+ * buffer, assumes the data coming in has already been transposed and
+ * generating decimations as appropriate.  Schedules write to disk as
+ * appropriate when buffer is full enough. */
 
 void process_block(const void *input_block, uint64_t timestamp)
 {

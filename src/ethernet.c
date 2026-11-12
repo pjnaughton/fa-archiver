@@ -44,10 +44,6 @@ static char net_if[MAX_INTERFACE_LENGTH];
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
 static const unsigned int block_size = 4 * M;
-// Data transfer rate of 800Mb/s (packet of 8Kb at 100KHz),
-// max time before packet is dropped = DTR / total block size
-// Lets say 500ms => total block size = ~400Mb
-// 400Mb / block_size ~ 100
 static const unsigned int block_nr = 64;
 static const unsigned int frame_nr = (block_size / frame_size) * block_nr;
 
@@ -213,12 +209,10 @@ static struct tpacket3_hdr *curr_packet = NULL;
 static unsigned int curr_idx = 0;
 
 
-static error__t decode_block(
+static void decode_block(
     struct tpacket_block_desc *block, struct fa_row *fa_buffer,
     uint64_t *timestamp, unsigned int lines_wanted, unsigned int *lines_read)
 {
-    error__t error = ERROR_OK;
-
     struct tpacket3_hdr *pkt_hdr =
             curr_idx ?
             curr_packet :
@@ -227,16 +221,15 @@ static error__t decode_block(
     const struct fa_entry *batch[BATCH];
     unsigned int batch_idx = 0;
 
-    while(!interrupted && !error &&
+    while(!interrupted &&
         *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
     {
         struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
         struct udphdr *udp_packet =
             (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
-        error = TEST_OK_(
+        if (!error_report(TEST_OK_(
             ntohs(udp_packet->len) - sizeof(*udp_packet) == NETWORK_PACKET_SIZE,
-            "Malformed Packet");
-        if (!error)
+            "Malformed Packet")))
         {
             const struct network_packet *packet_payload =
                 (void *)(udp_packet + 1);
@@ -257,6 +250,7 @@ static error__t decode_block(
         curr_packet = pkt_hdr;
         curr_idx++;
     }
+    // Transpose the remaining packets
     if (batch_idx)
          transpose_batch(
             batch, (void *)fa_buffer, batch_idx,
@@ -264,9 +258,6 @@ static error__t decode_block(
     curr_idx %= block->hdr.bh1.num_pkts;
     if (curr_idx == 0)
         curr_packet = NULL;
-    // Transpose the remaining packets
-
-    return error;
 }
 
 
@@ -306,7 +297,7 @@ static error__t eth_sniffer_read(
         if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
             TP_STATUS_USER)
         {
-            error = decode_block(
+            decode_block(
                 bd, fa_block, timestamp, lines_wanted, &lines_read);
             *timestamp = get_timestamp();
             // Must have read all lines inside of input read block. hand the
