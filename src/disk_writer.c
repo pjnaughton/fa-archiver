@@ -104,7 +104,7 @@ error__t initialise_disk_writer(
                 (off_t) header->index_data_start))  ?:
         TEST_IO(
             dd_data = mmap(NULL, (size_t) header->dd_data_size,
-                PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
+                PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, disk_fd,
                 (off_t) header->dd_data_start))  ?:
         DO(initialise_transform(header, data_index, dd_data, events_fa_id));
 }
@@ -140,14 +140,14 @@ static size_t writing_length;
 
 
 /* Ensures entire block is written even if interrupted. */
-static error__t do_write(int file, void *buffer, size_t length)
+static error__t do_write(int file, void *buffer, size_t length, off64_t offset)
 {
     error__t error = ERROR_OK;
     while (length > 0  && !error)
     {
         ssize_t tx;
         error =
-            TEST_OK(tx = write(file, buffer, length))  ?:
+            TEST_OK(tx = pwrite(file, buffer, length, offset))  ?:
             DO(length -= (size_t) tx; buffer += (size_t) tx);
     }
     return error;
@@ -166,8 +166,7 @@ static void *writer_thread(void *context)
 
         error =
             TEST_OK(writing_active)  ?:
-            TEST_IO(lseek(disk_fd, writing_offset, SEEK_SET))  ?:
-            do_write(disk_fd, writing_block, writing_length);
+            do_write(disk_fd, writing_block, writing_length, writing_offset);
 
         WITH_MUTEX(writer_mutex)
         {
