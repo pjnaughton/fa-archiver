@@ -411,27 +411,26 @@ static void decimate_block(const void *input_block)
 
 /* Current offset into DD data area. */
 static unsigned int dd_offset;
-/* Array of previously madvised addresses. */
-static void **madvise_array;
-
 
 
 /* In this case we work on decimated data sorted in the d_block and we write to
  * the in memory DD block. */
 static void double_decimate_block(void)
 {
-    struct decimated_data *output = dd_area + dd_offset;
     unsigned int decimation_log2 =
         header->first_decimation_log2 + header->second_decimation_log2;
 
+    off64_t offset = dd_offset;
     for (unsigned int i = 0; i < output_id_count; i ++)
     {
+        struct decimated_data output;
         if (unlikely(i == events_fa_id_output))
-            compute_events_result(&double_accumulators[i], output);
+            compute_events_result(&double_accumulators[i], &output);
         else
-            compute_result(&double_accumulators[i], decimation_log2, output);
+            compute_result(&double_accumulators[i], decimation_log2, &output);
         initialise_accum(&double_accumulators[i]);
-        output += header->dd_total_count;
+        schedule_dd_write(offset, output);
+        offset += header->dd_total_count;
     }
 
     dd_offset = (dd_offset + 1) % header->dd_total_count;
@@ -443,26 +442,6 @@ static void reset_double_decimation(void)
     dd_offset = header->current_major_block * header->dd_sample_count;
     for (unsigned int i = 0; i < output_id_count; i ++)
         initialise_accum(&double_accumulators[i]);
-}
-
-
-/* This is called at the start of a round of block processing to give the system
- * notice to ensure that all the pages required for writing double decimation
- * values are in memory.  This should be called after dd_offset has been
- * advanced. */
-static void madvise_double_decimation(void)
-{
-    struct decimated_data *output = dd_area + dd_offset;
-    for (unsigned int i = 0; i < output_id_count; i ++)
-    {
-        void *dd_address = (void *) ((uintptr_t) output & -page_size);
-        output += header->dd_total_count;
-        if (dd_address != madvise_array[i])
-        {
-            IGNORE(TEST_IO(madvise(dd_address, page_size, MADV_WILLNEED)));
-            madvise_array[i] = dd_address;
-        }
-    }
 }
 
 
@@ -489,10 +468,9 @@ static void initialise_double_decimation(void)
     events_fa_id_output =
         input_id_to_output(&header->archive_mask, events_fa_id);
     double_accumulators = calloc(output_id_count, sizeof(struct fa_accum));
-    madvise_array = calloc(output_id_count, sizeof(void *));
     reset_double_decimation();
 
-    madvise_double_decimation();
+    schedule_dd_mlock(dd_offset, header->dd_total_count);
 }
 
 
@@ -529,13 +507,13 @@ static void index_minor_block(const void *block, uint64_t timestamp)
 /* Called after the index has been updated to ensure that changes are written to
  * disk.  If we omit this and power is lost then it is quite likely that the
  * header and index can be very behind! */
-static void flush_index(uint32_t current_block)
+static void sync_changes(uint32_t current_block)
 {
     uintptr_t page_mask = ~((uintptr_t) page_size - 1);
     void *index_address = (void *) (
         (uintptr_t) &data_index[current_block] & page_mask);
     IGNORE(
-        TEST_IO(msync(header, DISK_HEADER_SIZE, MS_ASYNC))  &&
+        TEST_IO(msync(header, DISK_HEADER_SIZE, MS_ASYNC))  ?:
         TEST_IO(msync(index_address, page_size, MS_ASYNC)));
 }
 
@@ -585,7 +563,7 @@ static void advance_index(void)
     timestamp_index = 0;
 
     /* Flush index and header to disk. */
-    flush_index(current_block);
+    sync_changes(current_block);
 }
 
 
@@ -831,7 +809,7 @@ void process_block(const void *input_block, uint64_t timestamp)
                 write_major_block();
                 advance_index();
             }
-            madvise_double_decimation();
+            schedule_dd_mlock(dd_offset, header->dd_total_count);
         }
     }
     else

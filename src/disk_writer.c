@@ -27,6 +27,7 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -64,6 +65,9 @@ static bool writer_running = true;
 static int disk_fd;
 
 
+static size_t page_size;
+static size_t output_bpm_count;
+
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Disk header and in-ram data.                                              */
 
@@ -81,6 +85,7 @@ error__t initialise_disk_writer(
     unsigned int events_fa_id)
 {
     uint64_t disk_size;
+    page_size = (size_t) sysconf(_SC_PAGESIZE);
     return
         TEST_IO_(
             /* I am told, eg http://lkml.org/lkml/2007/1/10/233, see also
@@ -97,15 +102,15 @@ error__t initialise_disk_writer(
         get_filesize(disk_fd, &disk_size)  ?:
         validate_header(header, disk_size)  ?:
         DO(*input_block_size = header->input_block_size;
-            *fa_entry_count  = header->fa_entry_count)  ?:
-        TEST_IO(
-            data_index = mmap(NULL, (size_t) header->index_data_size,
-                PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
-                (off_t) header->index_data_start))  ?:
-        TEST_IO(
-            dd_data = mmap(NULL, (size_t) header->dd_data_size,
-                PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, disk_fd,
-                (off_t) header->dd_data_start))  ?:
+            *fa_entry_count  = header->fa_entry_count;
+            output_bpm_count = count_mask_bits(
+                &header->archive_mask, header->fa_entry_count))  ?:
+        TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
+            PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
+            (off_t) header->index_data_start))  ?:
+        TEST_IO(dd_data = mmap(NULL, (size_t) header->dd_data_size,
+            PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
+            (off_t) header->dd_data_start))  ?:
         DO(initialise_transform(header, data_index, dd_data, events_fa_id));
 }
 
@@ -209,6 +214,194 @@ void request_read(void)
     }
 }
 
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+/* Double Decimated Data Thread */
+
+static pthread_mutex_t dd_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t dd_signal = PTHREAD_COND_INITIALIZER;
+static volatile atomic_bool dd_running = true;
+
+struct decimated_data **mlock_array;
+
+enum dd_command {
+    DD_LOCK,     // To signal to lock the memory locations
+    DD_PROCESS  // To signal the thread to process data
+};
+
+
+#define MAX_QUEUE_SIZE 2048
+
+
+struct node {
+    enum dd_command command;
+    off64_t dd_offset;
+    struct decimated_data data;
+
+    struct decimated_data **addrs;
+    struct node *next;
+};
+
+
+struct queue {
+    unsigned int count;
+    struct node *back;
+    struct node *front;
+};
+
+
+struct queue dd_queue = {
+    .count = 0
+};
+
+
+static error__t add_to_queue(struct node in_node)
+{
+    struct node *new_node;
+    error__t error =
+        TEST_OK_(dd_queue.count < MAX_QUEUE_SIZE, "Queue is full")  ?:
+        TEST_IO(new_node = malloc(sizeof(struct node)));
+    if (error)
+        return error;
+
+    *new_node = in_node;
+    new_node->next = NULL;
+
+    if (dd_queue.count == 0)
+    {
+        dd_queue.back  = new_node;
+        dd_queue.front = dd_queue.back;
+    }
+    else
+    {
+        dd_queue.back->next = new_node;
+        dd_queue.back = new_node;
+    }
+
+    dd_queue.count++;
+    return error;
+}
+
+
+static error__t pop_queue(struct node *node)
+{
+    error__t error = TEST_OK_(dd_queue.count > 0, "Queue is empty");
+    if (error)
+        return error;
+    else
+    {
+        struct node *front = dd_queue.front;
+        memcpy(node, front, sizeof(struct node));
+        dd_queue.front = dd_queue.front->next;
+        dd_queue.count--;
+        free(front);
+        return ERROR_OK;
+    }
+}
+
+
+void schedule_dd_write(const off64_t offset, const struct decimated_data data)
+{
+    struct node node = (struct node) {
+        .command = DD_PROCESS,
+        .dd_offset = offset,
+        .data = data
+    };
+
+    WITH_MUTEX(dd_mutex)
+    {
+        error_report(add_to_queue(node));
+        BROADCAST(dd_signal);
+    }
+}
+
+
+/* This is called at the start of a round of block processing to give the system
+ * notice to ensure that all the pages required for writing double decimation
+ * values are in memory.  This should be called after dd_offset has been
+ * advanced. */
+void schedule_dd_mlock(unsigned int offset, off64_t stride)
+{
+    struct decimated_data **lock_addrs;
+    error__t error = TEST_OK(lock_addrs =
+        calloc(output_bpm_count, sizeof(struct decimated_data *)));
+    if (error_report(error))
+        return;
+
+    for (unsigned int i = 0; i < output_bpm_count; i++)
+        lock_addrs[i] = dd_data + offset + i * stride;
+
+    struct node node = (struct node) {
+        .command = DD_LOCK,
+        .addrs = lock_addrs
+    };
+
+    WITH_MUTEX(dd_mutex)
+    {
+        if (error_report(add_to_queue(node)))
+            free(lock_addrs);
+        BROADCAST(dd_signal);
+    }
+}
+
+
+static void do_ddlock_command(struct node *node)
+{
+    struct decimated_data **lock_addrs = node->addrs;
+    for (unsigned int i = 0; i < output_bpm_count; i++)
+        error_report(TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
+
+    free(lock_addrs);
+}
+
+
+static void do_ddprocess_command(struct node *node)
+{
+    struct decimated_data *dd_area = dd_data + node->dd_offset;
+
+    error_report(TEST_OK_(memcpy(dd_area,
+        &node->data, sizeof(struct decimated_data)),
+        "Failed to write double decimated data"));
+
+    error_report(TEST_IO(munlock(dd_area, DECIMATED_DATA_SIZE)));
+}
+
+
+static void *dd_thread(void *context)
+{
+    while(dd_running)
+    {
+        struct node curr_node;
+        WITH_MUTEX(dd_mutex)
+        {
+            while (dd_running &&
+                dd_queue.count == 0)
+                WAIT(dd_mutex, dd_signal);
+
+            if (dd_running)
+                error_report(pop_queue(&curr_node));
+        }
+
+        if (!dd_running)
+            break;
+
+        switch (curr_node.command)
+        {
+            case DD_LOCK:     do_ddlock_command(&curr_node); break;
+            case DD_PROCESS:  do_ddprocess_command(&curr_node); break;
+        }
+    }
+
+    return NULL;
+}
+
+static void stop_dd_thread(void)
+{
+    WITH_MUTEX(dd_mutex)
+    {
+        dd_running = false;
+        BROADCAST(dd_signal);
+    }
+}
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Data processing thread. */
@@ -247,13 +440,14 @@ bool disk_writer_enabled(void)
 
 static pthread_t transform_id;
 static pthread_t writer_id;
-
+static pthread_t dd_id;
 
 error__t start_disk_writer(struct buffer *fa_buffer)
 {
     reader = open_reader(fa_buffer, true);
     return
         TEST_PTHREAD(pthread_create(&writer_id, NULL, writer_thread, NULL))  ?:
+        TEST_PTHREAD(pthread_create(&dd_id, NULL, dd_thread, NULL))  ?:
         TEST_PTHREAD(
             pthread_create(&transform_id, NULL, transform_thread, NULL));
 }
@@ -263,9 +457,11 @@ void terminate_disk_writer(void)
 {
     log_message("Waiting for writer");
     stop_writer_thread();
+    stop_dd_thread();
     interrupt_reader(reader);
     ASSERT_PTHREAD(pthread_join(transform_id, NULL));
     ASSERT_PTHREAD(pthread_join(writer_id, NULL));
+    ASSERT_PTHREAD(pthread_join(dd_id, NULL));
     close_reader(reader);
     close_disk();
 

@@ -27,6 +27,8 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+ struct decimated_data;
+
 /* First stage of disk writer initialisation: opens the archive file and loads
  * the header into memory.  Can be called before initialising buffers. */
 error__t initialise_disk_writer(
@@ -55,3 +57,6 @@ void schedule_write(off64_t offset, void *block, size_t length);
 /* Requests permission to perform a read, blocks while an outstanding write is
  * in progress. */
 void request_read(void);
+
+void schedule_dd_write(off64_t offset, struct decimated_data data);
+void schedule_dd_mlock(unsigned int dd_offset, off64_t stride);

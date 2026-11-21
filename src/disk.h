@@ -31,6 +31,7 @@ struct decimated_data {
     struct fa_entry mean, min, max, std;
 };
 
+#define DECIMATED_DATA_SIZE sizeof(struct decimated_data)
 
 /* A single page is allocated to the disk header. */
 #define DISK_HEADER_SIZE    4096
