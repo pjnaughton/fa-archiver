@@ -230,7 +230,7 @@ void request_read(void)
 static pthread_mutex_t dd_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dd_signal = PTHREAD_COND_INITIALIZER;
 static volatile atomic_bool dd_running = true;
-static volatile bool dd_mlocked = false;
+static bool dd_mlocked = false;
 
 
 
@@ -317,8 +317,10 @@ static void do_ddlock_command(struct node *node)
 
     // For now dont worry about overlap just unlock and relock all the array
     for (unsigned int i = 0; i < output_bpm_count; i++)
-        error_report(IF(dd_mlocked,
-            TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE)))  ?:
+        error_report(
+            IF(dd_mlocked,
+                TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE))
+            )  ?:
             TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
 
     memmove(mlock_array,
