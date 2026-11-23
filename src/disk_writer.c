@@ -76,6 +76,8 @@ static struct disk_header *header;      // Disk header with basic parameters
 static struct data_index *data_index;   // Index of blocks
 static struct decimated_data *dd_data;  // Double decimated data
 
+struct decimated_data **mlock_array;
+
 
 /* Opens and locks the archive for direct IO and maps the three in memory
  * regions directly into memory.  Returns the configured input block size and
@@ -86,7 +88,7 @@ error__t initialise_disk_writer(
 {
     uint64_t disk_size;
     page_size = (size_t) sysconf(_SC_PAGESIZE);
-    return
+    error__t error =
         TEST_IO_(
             /* I am told, eg http://lkml.org/lkml/2007/1/10/233, see also
              * http://kerneltrap.org/node/7563, to use madvise() and
@@ -100,11 +102,19 @@ error__t initialise_disk_writer(
             header = mmap(NULL, DISK_HEADER_SIZE,
                 PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd, 0))  ?:
         get_filesize(disk_fd, &disk_size)  ?:
-        validate_header(header, disk_size)  ?:
-        DO(*input_block_size = header->input_block_size;
-            *fa_entry_count  = header->fa_entry_count;
-            output_bpm_count = count_mask_bits(
-                &header->archive_mask, header->fa_entry_count))  ?:
+        validate_header(header, disk_size);
+
+    if (error)
+        return error;
+
+    *input_block_size = header->input_block_size;
+    *fa_entry_count  = header->fa_entry_count;
+    output_bpm_count = count_mask_bits(
+                &header->archive_mask, header->fa_entry_count);
+
+    return
+        TEST_IO(mlock_array =
+            calloc(output_bpm_count, sizeof(struct decimated_data *)))  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
@@ -220,8 +230,9 @@ void request_read(void)
 static pthread_mutex_t dd_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dd_signal = PTHREAD_COND_INITIALIZER;
 static volatile atomic_bool dd_running = true;
+static volatile bool dd_mlocked = false;
 
-struct decimated_data **mlock_array;
+
 
 enum dd_command {
     DD_LOCK,     // To signal to lock the memory locations
@@ -229,7 +240,7 @@ enum dd_command {
 };
 
 
-#define MAX_QUEUE_SIZE 2048
+#define MAX_QUEUE_SIZE 4096
 
 
 struct node {
@@ -299,6 +310,37 @@ static error__t pop_queue(struct node *node)
 }
 
 
+
+static void do_ddlock_command(struct node *node)
+{
+    struct decimated_data **lock_addrs = node->addrs;
+
+    // For now dont worry about overlap just unlock and relock all the array
+    for (unsigned int i = 0; i < output_bpm_count; i++)
+    {
+        if (dd_mlocked)
+            error_report(TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE)));
+        error_report(TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
+    }
+
+    memmove(mlock_array,
+        lock_addrs, output_bpm_count * sizeof(struct decimated_data *));
+    free(lock_addrs);
+    dd_mlocked = true;
+}
+
+
+static void do_ddprocess_command(struct node *node)
+{
+    struct decimated_data *dd_area = dd_data + node->dd_offset;
+
+    error_report(TEST_OK_(memcpy(dd_area,
+        &node->data, sizeof(struct decimated_data)),
+        "Failed to write double decimated data"));
+}
+
+
+
 void schedule_dd_write(const off64_t offset, const struct decimated_data data)
 {
     struct node node = (struct node) {
@@ -341,28 +383,6 @@ void schedule_dd_mlock(unsigned int offset, off64_t stride)
             free(lock_addrs);
         BROADCAST(dd_signal);
     }
-}
-
-
-static void do_ddlock_command(struct node *node)
-{
-    struct decimated_data **lock_addrs = node->addrs;
-    for (unsigned int i = 0; i < output_bpm_count; i++)
-        error_report(TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
-
-    free(lock_addrs);
-}
-
-
-static void do_ddprocess_command(struct node *node)
-{
-    struct decimated_data *dd_area = dd_data + node->dd_offset;
-
-    error_report(TEST_OK_(memcpy(dd_area,
-        &node->data, sizeof(struct decimated_data)),
-        "Failed to write double decimated data"));
-
-    error_report(TEST_IO(munlock(dd_area, DECIMATED_DATA_SIZE)));
 }
 
 
