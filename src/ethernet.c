@@ -164,12 +164,11 @@ static error__t open_socket(void)
     //  Read/Poll is at block-level && timeouts
     int vers = TPACKET_V3;
     return
-        TEST_IO(
-            eth_socket = socket(
-                AF_PACKET, SOCK_DGRAM, htons(ETH_P_IP)))  ?:
+        TEST_IO(eth_socket = socket(
+            AF_PACKET, SOCK_DGRAM, htons(ETH_P_IP)))  ?:
         /* Get index of interface */
-        TEST_IO(
-            ioctl(eth_socket, SIOCGIFINDEX, &s_ifr))  ?:
+        TEST_IO(ioctl(
+            eth_socket, SIOCGIFINDEX, &s_ifr))  ?:
         DO(my_addr.sll_ifindex = s_ifr.ifr_ifindex)  ?:
         /* Set the UDP Packet filter */
         TEST_IO(setsockopt(
@@ -362,7 +361,9 @@ error__t initialise_ethernet(
             "Network interface name is too long")  ?:
         TEST_OK(strncpy(net_if, interface, MAX_INTERFACE_LENGTH - 1))  ?:
         DO(init_ring())  ?:
-        open_socket()  ?:
+        ERROR_EXTEND(open_socket(),
+            "Failed to open socket for PACKET_MMAP are you running using sudo?")
+            ?:
         map_io_buffers()  ?:
         DO(init_pollfd())  ?:
         DO(*context = &eth_sniffer)  ?:
