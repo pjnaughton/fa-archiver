@@ -189,9 +189,7 @@ static void insert_transposed_block(const void *input_block)
     // entry
     size_t row_size = input_line_count * FA_ENTRY_SIZE;
     for (unsigned int id = 0; id < output_id_count; id ++)
-    {
         memcpy(fa_block(id), input_block + capture_mask[id]*row_size, row_size);
-    }
 }
 
 
@@ -400,8 +398,8 @@ static void decimate_block(const void *input_block)
     size_t row_size = input_line_count * FA_ENTRY_SIZE;
     for (unsigned int id = 0; id < output_id_count; id ++)
         decimate_row(
-            capture_mask[id], input_block + capture_mask[id] * row_size, d_block(id),
-            &double_accumulators[id]);
+            capture_mask[id], input_block + capture_mask[id] * row_size,
+            d_block(id), &double_accumulators[id]);
 }
 
 
@@ -782,7 +780,6 @@ const struct decimated_data *get_dd_area(void)
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Top level control. */
-
 
 /* Processes a single block of raw frames read from the internal circular
  * buffer, assumes the data coming in has already been transposed and

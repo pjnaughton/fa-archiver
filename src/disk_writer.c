@@ -334,8 +334,7 @@ static void do_ddprocess_command(struct node *node)
 {
     struct decimated_data *dd_area = dd_data + node->dd_offset;
 
-    error_report(TEST_OK_(memcpy(dd_area,
-        &node->data, sizeof(struct decimated_data)),
+    error_report(TEST_OK_(memcpy(dd_area, &node->data, DECIMATED_DATA_SIZE),
         "Failed to write double decimated data"));
 }
 
@@ -351,7 +350,12 @@ void schedule_dd_write(const off64_t offset, const struct decimated_data data)
 
     WITH_MUTEX(dd_mutex)
     {
-        error_report(add_to_queue(node));
+        if (error_report(ERROR_EXTEND(add_to_queue(node),
+            "Setting current DD data to 0")))
+        {
+            node.data = (struct decimated_data) {};
+            do_ddprocess_command(&node);
+        }
         BROADCAST(dd_signal);
     }
 }
