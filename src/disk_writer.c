@@ -317,11 +317,9 @@ static void do_ddlock_command(struct node *node)
 
     // For now dont worry about overlap just unlock and relock all the array
     for (unsigned int i = 0; i < output_bpm_count; i++)
-    {
-        if (dd_mlocked)
-            error_report(TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE)));
-        error_report(TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
-    }
+        error_report(IF(dd_mlocked,
+            TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE)))  ?:
+            TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
 
     memmove(mlock_array,
         lock_addrs, output_bpm_count * sizeof(struct decimated_data *));
@@ -392,7 +390,7 @@ void schedule_dd_mlock(unsigned int offset, off64_t stride)
 
 static void *dd_thread(void *context)
 {
-    while(dd_running)
+    while (dd_running)
     {
         struct node curr_node;
         WITH_MUTEX(dd_mutex)
@@ -412,6 +410,19 @@ static void *dd_thread(void *context)
         {
             case DD_LOCK:     do_ddlock_command(&curr_node); break;
             case DD_PROCESS:  do_ddprocess_command(&curr_node); break;
+        }
+    }
+
+    // Purge the queue
+    WITH_MUTEX(dd_mutex)
+    {
+        while (dd_queue.count > 0)
+        {
+            struct node curr_node;
+            pop_queue(&curr_node);
+
+            if (curr_node.command == DD_LOCK)
+                free(curr_node.addrs);
         }
     }
 
