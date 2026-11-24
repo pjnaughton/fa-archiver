@@ -198,9 +198,9 @@ static void transpose_batch(
     const struct fa_entry **line_batch, struct fa_entry *output,
     unsigned int batch_size, size_t num_cols, size_t offset)
 {
-    for (unsigned i = 0; i < fa_entry_count; i++)
-        for (unsigned f = 0; f < batch_size; f++)
-            output[(size_t)i * num_cols + offset + f] = line_batch[f][i];
+    for (unsigned int i = 0; i < fa_entry_count; i++)
+        for (unsigned int j = 0; j < batch_size; j++)
+            output[(size_t)i * num_cols + offset + j] = line_batch[j][i];
 }
 
 

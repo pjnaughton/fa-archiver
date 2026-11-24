@@ -63,6 +63,7 @@ archiver_SRCS += sniffer.c          # Interface to FA sniffer driver
 archiver_SRCS += network.c          # Gigabit Ethernet interface
 archiver_SRCS += disk_writer.c      # Core disk writing access
 archiver_SRCS += disk.c             # Disk header format definitions
+archiver_SRCS += indexer.c          # For fa data indexing
 archiver_SRCS += socket_server.c    # Socket server
 archiver_SRCS += subscribe.c        # Subscription to current data
 archiver_SRCS += transform.c        # Data transformation and access

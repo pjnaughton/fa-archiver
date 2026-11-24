@@ -56,12 +56,14 @@
 #include "disk.h"
 #include "disk_writer.h"
 #include "socket_server.h"
+#include "transform.h"
 #include "archiver.h"
 #include "reader.h"
 #include "decimate.h"
 #include "replay.h"
 #include "network.h"
 #include "ethernet.h"
+#include "indexer.h"
 
 
 #define K               1024
@@ -401,7 +403,8 @@ int main(int argc, char **argv)
         initialise_disk_writer(
             output_filename, &input_block_size, &fa_entry_count,
             events_fa_id)  ?:
-        load_fa_ids(fa_id_list, fa_entry_count)  ?:
+        initialise_indexer(
+            fa_id_list, fa_entry_count, &get_header()->archive_mask)  ?:
         create_buffer(&fa_block_buffer, input_block_size, buffer_blocks)  ?:
         TEST_OK_(
             events_fa_id == (unsigned int) -1 || events_fa_id < fa_entry_count,
