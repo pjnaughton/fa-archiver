@@ -99,7 +99,7 @@ static int network_port = 2048;
 /* Decimation configuration file. */
 static const char *decimation_config = NULL;
 /* File from which to load list of FA ids. */
-static const char *fa_id_list = NULL;
+static const char *fa_config_list = NULL;
 /* Network interface */
 static const char *network_interface = "lo";
 /* Selects data source. */
@@ -177,7 +177,7 @@ static error__t process_options(int *argc, char ***argv)
             case 'h':   usage();                                       exit(0);
             case 'c':   decimation_config = optarg;                    break;
             case 'n':   server_name = optarg;                          break;
-            case 'l':   fa_id_list = optarg;                           break;
+            case 'l':   fa_config_list = optarg;                       break;
             case 'r':   boost_priority = true;                         break;
             case 'q':   verbose = false;                               break;
             case 't':   timestamp_logging(true);                       break;
@@ -390,12 +390,11 @@ int main(int argc, char **argv)
     pthread_t exit_thread;
     error__t error =
         process_args(argc, argv)  ?:
-        initialise_indexer(fa_id_list)  ?:
         initialise_disk_writer(
-            output_filename, &input_block_size, events_fa_id)  ?:
+            output_filename, fa_config_list, &input_block_size, events_fa_id)  ?:
         create_buffer(&fa_block_buffer, input_block_size, buffer_blocks)  ?:
         TEST_OK_(
-            events_fa_id == (unsigned int) -1 || events_fa_id < fa_field_count(),
+            events_fa_id == (unsigned int) -1 || events_fa_id < get_field_count(),
             "Event id out of range")  ?:
         IF(decimation_config,
             initialise_decimation(

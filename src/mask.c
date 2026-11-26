@@ -71,21 +71,21 @@ unsigned int count_mask_bits(
 
 
 unsigned int format_raw_mask(
-    const struct filter_mask *mask, unsigned int fa_entry_count, char *buffer)
+    const struct filter_mask *mask, unsigned int fa_field_count, char *buffer)
 {
-    for (unsigned int i = fa_entry_count / 8; i > 0; i --)
+    for (unsigned int i = fa_field_count / 8; i > 0; i --)
         buffer += sprintf(buffer, "%02X", mask->mask[i - 1]);
-    return 4 * fa_entry_count;
+    return 4 * fa_field_count;
 }
 
 
 
 static error__t parse_id(
-    const char **string, unsigned int fa_entry_count, unsigned int *id)
+    const char **string, unsigned int fa_field_count, unsigned int *id)
 {
     return
         parse_uint(string, id)  ?:
-        TEST_OK_(*id < fa_entry_count, "id %u out of range", *id);
+        TEST_OK_(*id < fa_field_count, "id %u out of range", *id);
 }
 
 
@@ -120,23 +120,23 @@ static error__t parse_raw_mask(
 
 
 error__t parse_mask(
-    const char **string, unsigned int fa_entry_count, struct filter_mask *mask)
+    const char **string, unsigned int fa_field_count, struct filter_mask *mask)
 {
     memset(mask->mask, 0, sizeof(mask->mask));
 
     if (read_char(string, 'R'))
-        return parse_raw_mask(string, fa_entry_count, mask);
+        return parse_raw_mask(string, fa_field_count, mask);
 
     error__t error = ERROR_OK;
     do {
         unsigned int id;
-        error = parse_id(string, fa_entry_count, &id);
+        error = parse_id(string, fa_field_count, &id);
         if (!error)
         {
             unsigned int end_id = id;
             if (read_char(string, '-'))
                 error =
-                    parse_id(string, fa_entry_count, &end_id)  ?:
+                    parse_id(string, fa_field_count, &end_id)  ?:
                     TEST_OK_(id <= end_id,
                         "Range %d-%d is empty", id, end_id);
             for (unsigned int i = id; !error  &&  i <= end_id; i ++)
@@ -232,9 +232,9 @@ unsigned int format_mask(
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Support for list of FA ids. */
 
-void initialise_capture_mask(struct filter_mask *mask)
+void initialise_capture_mask(struct filter_mask *mask, unsigned int fa_field_count)
 {
-    output_id_count = count_mask_bits(mask, fa_field_count());
+    output_id_count = count_mask_bits(mask, fa_field_count);
     capture_mask = malloc(output_id_count * sizeof(unsigned int));
     unsigned int tally = 0;
     for (unsigned int i = 0;

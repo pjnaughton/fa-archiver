@@ -120,9 +120,6 @@ error__t initialise_header(
                 header->major_sample_count * fa_archived_line_size +
              (uint32_t) (archive_mask_count * header->d_sample_count) * sizeof(struct decimated_data));
 
-    log_message("%u", header->major_block_size);
-
-    log_message("Archive count: %u, sample count: %u, fa_field_total_size: %zu, d_sample_count: %d", archive_mask_count, header->major_sample_count, fa_archived_line_size, header->d_sample_count);
     /* Computing the total number of samples (we count in major blocks) is a
      * little tricky, as we have to fit everything into file_size including
      * all the auxiliary data structures.  What makes things more tricky is
@@ -198,7 +195,7 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 {
     COMPILE_ASSERT(sizeof(struct disk_header) <= DISK_HEADER_SIZE);
 
-    size_t fa_line_size = fa_input_line_size();
+    size_t fa_line_size = get_input_line_size();
     uint32_t input_sample_count =
         (uint32_t) (header->input_block_size / fa_line_size);
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
@@ -240,12 +237,12 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->dd_sample_count, second_decimation,
                 header->d_sample_count)  ?:
         TEST_OK_(
-                header->major_sample_count * (size_t) fa_field_offset(-1) +
+                header->major_sample_count * (size_t) get_field_offset(-1) +
             (size_t) header->archive_mask_count * header->d_sample_count * sizeof(struct decimated_data) ==
             header->major_block_size,
             "Invalid major block size: "
              "%u * %ld + %u *%u * %ld) != %u",
-                header->major_sample_count, fa_field_offset(-1),
+                header->major_sample_count, get_field_offset(-1),
                 header->archive_mask_count,
                 header->d_sample_count, sizeof(struct decimated_data),
                 header->major_block_size)  ?:
@@ -376,7 +373,7 @@ void print_header(FILE *out, struct disk_header *header)
         first_decimation, second_decimation,
             first_decimation * second_decimation, header->archive_mask_count,
         header->input_block_size,
-            header->input_block_size / fa_input_line_size(),
+            header->input_block_size / get_input_line_size(),
             header->fa_entry_count,
         header->major_block_size, header->major_sample_count,
         header->major_block_count, total_sample_count, header->total_data_size,
@@ -421,9 +418,9 @@ error__t _pure fa_data_offset(
     unsigned int id, size_t *result)
 {
     ssize_t field_offset;
-    error__t error = TEST_OK(field_offset = fa_field_offset((int) id));
+    error__t error = TEST_OK(field_offset = get_field_offset((int) id));
     *result = (size_t) field_offset * header->major_sample_count +
-           sample * fa_field_size(unmask_id(id));
+           sample * get_field_size(unmask_id(id));
     return error;
 }
 
@@ -433,9 +430,9 @@ error__t _pure d_data_offset(
     unsigned int id, size_t *result)
 {
     ssize_t field_offset;
-    error__t error = TEST_OK(field_offset = fa_field_offset((int) id));
+    error__t error = TEST_OK(field_offset = get_field_offset((int) id));
     *result =
-        header->major_sample_count * (size_t)fa_field_offset(-1) +
+        header->major_sample_count * (size_t)get_field_offset(-1) +
         sizeof(struct decimated_data) * ((size_t) field_offset * header->d_sample_count + sample);
     return error;
 }

@@ -83,8 +83,8 @@ struct decimated_data **mlock_array;
  * regions directly into memory.  Returns the configured input block size and
  * number of FA ids per capture frame. */
 error__t initialise_disk_writer(
-    const char *file_name, uint32_t *input_block_size,
-    unsigned int events_fa_id)
+    const char *out_file, const char *config_file,
+    uint32_t *input_block_size, unsigned int events_fa_id)
 {
     uint64_t disk_size;
     page_size = (size_t) sysconf(_SC_PAGESIZE);
@@ -95,8 +95,8 @@ error__t initialise_disk_writer(
              * posix_fadvise() instead of O_DIRECT.  However I'm not persuaded,
              * the pattern of access in this application is specialised enough
              * that I think O_DIRECT is appropriate. */
-            disk_fd = open(file_name, O_RDWR | O_DIRECT | O_LARGEFILE),
-            "Unable to open archive file \"%s\"", file_name)  ?:
+            disk_fd = open(out_file, O_RDWR | O_DIRECT | O_LARGEFILE),
+            "Unable to open archive file \"%s\"", out_file)  ?:
         lock_archive(disk_fd)  ?:
         TEST_IO(
             header = mmap(NULL, DISK_HEADER_SIZE,
@@ -115,6 +115,9 @@ error__t initialise_disk_writer(
         TEST_IO(dd_data = mmap(NULL, (size_t) header->dd_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->dd_data_start))  ?:
+        initialise_field_list(config_file)  ?:
+        DO(initialise_capture_mask(&header->archive_mask, get_field_count()))  ?:
+        initialise_offset_list();
         DO(initialise_transform(header, data_index, dd_data, events_fa_id));
 }
 

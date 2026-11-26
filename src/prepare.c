@@ -65,7 +65,6 @@
 /*****************************************************************************/
 
 static const char *file_name;
-static const char *layout_config_file;
 static bool file_size_given = false;
 static uint64_t file_size;
 static struct filter_mask archive_mask;
@@ -76,7 +75,7 @@ static uint32_t second_decimation = 256;
 static double sample_frequency = 10072.4;
 static bool dry_run = false;
 static bool quiet_allocate = false;
-static uint32_t fa_entry_count = 256;
+static uint32_t fa_field_count = 256;
 static double timestamp_iir = 0.1;
 
 /* Options for read only operation. */
@@ -181,10 +180,6 @@ static error__t process_opts(int *argc, char *const *argv[])
                     parse_size64(optarg, &file_size), "file size");
                 file_size_given = true;
                 break;
-            case 'N':
-                error = ERROR_EXTEND(DO_PARSE(
-                    parse_uint32, optarg, &fa_entry_count), "FA entry count");
-                break;
             case 'I':
                 error = ERROR_EXTEND(
                     parse_size32(optarg, &input_block_size),
@@ -192,7 +187,7 @@ static error__t process_opts(int *argc, char *const *argv[])
                 break;
             case 'M':
                 error = ERROR_EXTEND(DO_PARSE(
-                    parse_uint32, optarg, &fa_entry_count),
+                    parse_uint32, optarg, &major_sample_count),
                     "major sample count");
                 break;
             case 'd':
@@ -281,10 +276,11 @@ static error__t process_args(int argc, char *const argv[])
         return
             process_opts(&argc, &argv)  ?:
             TEST_OK_(argc == 3, "Wrong number of arguments")  ?:
+            initialise_field_list(argv[0])  ?:
+            DO(fa_field_count = get_field_count())  ?:
             ERROR_EXTEND(DO_PARSE(
-                parse_mask, argv[0], fa_entry_count, &archive_mask),
+                parse_mask, argv[1], get_field_count(), &archive_mask),
                 "capture mask") ?:
-            DO(layout_config_file = argv[1])  ?:
             DO(file_name = argv[2]);
 }
 
@@ -522,14 +518,21 @@ int main(int argc, char **argv)
 
     if (read_only)
        error = prepare_read_only();
-    else if (dry_run)
-        error =
-            initialise_indexer(layout_config_file)  ?:
-            prepare_dry_run(fa_field_count(), (size_t) fa_field_offset(-1));
     else
-        error =
-            initialise_indexer(layout_config_file)  ?:
-            prepare_create(fa_field_count(), (size_t) fa_field_offset(-1));
+    {
+        initialise_capture_mask(&archive_mask, fa_field_count);
+        error = initialise_offset_list();
+        size_t max_field_offset = (size_t) get_field_offset(-1);
+        if (!error)
+        {
+            if (dry_run)
+                error =
+                    prepare_dry_run(fa_field_count, max_field_offset);
+            else
+                error =
+                    prepare_create(fa_field_count, max_field_offset);
+        }
 
+    }
     return error_report(error) ? 2 : 0;
 }

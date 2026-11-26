@@ -104,7 +104,7 @@ static unsigned int fa_offset;     // Current sample count into current block
 static unsigned int d_offset;      // Current decimated sample count
 
 
-static inline error__t fa_block(unsigned int masked_id, input_row_t *out_row)
+static inline error__t fa_block(unsigned int masked_id, input_row_t **out_row)
 {
     size_t offset = 0;
     error__t error = fa_data_offset(header, fa_offset, masked_id, &offset);
@@ -194,10 +194,10 @@ error__t transpose_batch(
 {
     size_t field_offset = column_offset;
     error__t error = ERROR_OK;
-    for (unsigned int field_id = 0; field_id < fa_field_count(); field_id++)
+    for (unsigned int field_id = 0; field_id < get_field_count(); field_id++)
     {
         size_t field_size = 0;
-        error = TEST_OK(field_size = fa_field_size(field_id));
+        error = TEST_OK(field_size = get_field_size(field_id));
         for (unsigned int j = 0; !error  &&  j < batch_size; j++)
             copy_field(
                 output[field_offset + j], line_batch[j][field_id], field_size);
@@ -221,14 +221,15 @@ static error__t insert_transposed_block(const input_block_t *input_block)
     error__t error = ERROR_OK;
     for (unsigned int id = 0; !error  &&  id < total_masked_fields(); id ++)
     {
-        ssize_t offset = fa_field_offset((int) id) * input_line_count;
+        ssize_t offset = get_field_offset((int) id) * input_line_count;
         input_row_t out_row;
+        input_row_t *p_out_row = &out_row;
         error =
             TEST_OK(offset >= 0)  ?:
-            TEST_OK(fa_block(id, &out_row));
+            TEST_OK(fa_block(id, &p_out_row));
         if (!error)
-            memcpy(out_row, input_block + offset,
-                fa_field_size(unmask_id(id)) * input_line_count);
+        memcpy(p_out_row, input_block + offset,
+                get_field_size(unmask_id(id)) * input_line_count);
     }
 
     return error;
@@ -428,15 +429,16 @@ static error__t decimate_block(const input_block_t *input_block)
     {
         unsigned int field_id = unmask_id(id);
         ssize_t row_offset =
-            fa_field_offset((int) id) * input_line_count;
-        struct decimated_data *out_row;
+            get_field_offset((int) id) * input_line_count;
+        struct decimated_data out_row = {};
+        struct decimated_data *p_out_row = &out_row;
         error = TEST_OK(row_offset > 0)  ?:
-            TEST_OK(d_block(id, &out_row));
+            TEST_OK(d_block(id, &p_out_row));
         if (!error)
             decimate_row(
                 field_id, input_block + row_offset,
-                fa_field_size(field_id),
-                out_row, &double_accumulators[id]);
+                get_field_size(field_id),
+                p_out_row, &double_accumulators[id]);
     }
     return error;
 }
@@ -873,7 +875,7 @@ void initialise_transform(
     events_fa_id = events_fa_id_;
 
     input_line_count =
-        header->input_block_size / fa_input_line_size();
+         header->input_block_size / (unsigned int) get_input_line_size();
     input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);

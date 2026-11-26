@@ -19,6 +19,8 @@
 #include "parse.h"
 
 #include "indexer.h"
+#include "buffer.h"
+#include "sniffer.h"
 #include "network.h"
 
 #define NUM_WORDS 64
@@ -109,7 +111,7 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        uint8_t *payload[fa_input_line_size()];
+        uint8_t *payload[get_input_line_size()];
         prepare_payload(payload, i);
         advance_deadline(&deadline);
         error = send_payload(sock, payload, &deadline);

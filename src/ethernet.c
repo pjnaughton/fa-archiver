@@ -213,7 +213,7 @@ static void decode_block(
         struct udphdr *udp_packet =
             (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
         if (!error_report(TEST_OK_(
-            ntohs(udp_packet->len) - sizeof(*udp_packet) == fa_input_line_size(),
+            ntohs(udp_packet->len) - sizeof(*udp_packet) == get_input_line_size(),
             "Malformed Packet")))
         {
             const input_row_t *packet_payload =
@@ -269,7 +269,7 @@ static error__t eth_sniffer_read(
     error_report(analyse_stats());
 
     unsigned int lines_wanted =
-        (unsigned int) input_block_size / fa_input_line_size();
+        (unsigned int) (input_block_size / get_input_line_size());
 
     error__t error = ERROR_OK;
     reader_active = true;

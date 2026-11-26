@@ -100,6 +100,6 @@ error__t load_fa_ids(const char *filename, uint32_t fa_entry_count);
 /* Sends list of FA ids and descriptions to the given output file. */
 error__t write_fa_ids(
     struct buffered_file *output, const struct filter_mask *archive_mask);
-void initialise_capture_mask(struct filter_mask *mask);
+void initialise_capture_mask(struct filter_mask *mask, unsigned int fa_field_count);
 unsigned int unmask_id(unsigned int id);
 unsigned int total_masked_fields(void);

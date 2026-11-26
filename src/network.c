@@ -134,7 +134,7 @@ static error__t read_network_block(
     input_block_t *block, size_t block_size, uint64_t *timestamp)
 {
     error__t error = ERROR_OK;
-    unsigned int num_lines = (unsigned int) (block_size / fa_input_line_size());
+    unsigned int num_lines = (unsigned int) (block_size / get_input_line_size());
     while (!interrupted && !error  &&  num_lines > 0)
     {
         unsigned int to_read = num_lines <= MESSAGE_COUNT ? num_lines : MESSAGE_COUNT;
