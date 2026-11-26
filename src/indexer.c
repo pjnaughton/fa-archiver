@@ -19,227 +19,269 @@
 
 #include "indexer.h"
 
+#define MAX_INSTANCE_NAME_LENGTH 64
+#define MAX_FIELD_NAME_LENGTH 32
+
 struct fa_field {
-    size_t size;
+    char *id;
+    size_t size;  // bits
 };
 
+
+#define MAX_ENTRY_COUNT 16
+#define MAX_ENTRY_NAME_LENGTH 32
+#define MAX_FIELD_COUNT_PER_ENTRY 128
 
 struct fa_entry {
+    char *name;
     struct fa_field *fields;
     size_t field_count;
-    size_t size;
+    size_t repeat_start;
 };
 
-
-struct fa_description {
-    const char *description;
-    const char *x_name;
-    const char *y_name;
-};
-
-
-static struct fa_description *fa_description_list;
 
 /* Total number of fields found in the configuration file */
 static unsigned int field_count;
 /* Contains the size of each field in the configuration file */
-static struct fa_field *fa_field_list;
-/* Contains the offset of each field in the configuration file */
+static struct fa_field *fa_fields;
+/* Contains the bit offset of each field in the configuration file */
 static size_t *fa_field_offset_list;
 
-#define MAX_DESCRIPTIONS_LENGTH 1024
-
-#define A (1 << 0)
-#define B (1 << 1)
-#define C (1 << 2)
-#define D (1 << 3)
-#define S (1 << 4)
-#define Q (1 << 5)
-
-#define DEV_VALID_FIELDS \
-    ( A | B )
-#define EBPM_VALID_FIELDS \
-    ( A | B | C | D | S | Q )
-#define XBPM_VALID_FIELDS \
-    ( A | B | C | D )
-
-
-struct hash_table *index_config;
+static unsigned int entry_count = 0;
+static struct fa_entry *fa_entries;
 
 static unsigned int output_fa_count = 0;
-static unsigned int curr_index = 0;
 
+typedef error__t (*parse_func_t)(void *, const char**, struct indent_parser *);
 
-
-// Union to allow for iteration of elements
-union entry_description {
-    struct {
-        const char *d_name;
-        const char *x_name;
-        const char *y_name;
-        const char *s_name;
-        const char *q_name;
-    };
-    const char *descriptions[5];
-};
-
-enum desc_count {
-    DEV = 3,
-    EBPM = 5,
-    XBPM = 3,
-};
-
-struct entry_config {
-    // Is used to identify the number of
-    enum desc_count desc_count;
-    // The row of the start of the fa_entry
-    unsigned int starting_index;
-    // Mask for the valid fields in the entry
-    unsigned int valid_fields;
-    union entry_description desc;
+struct config {
+    const char *name;
+    parse_func_t parse;
 };
 
 
-#define UPPER_ebpm  EBPM
-#define UPPER_xbpm  XBPM
-#define UPPER_dev   DEV
-
-#define TO_UPPER(tok)  CONCATENATE(UPPER_, tok)
-
-
-static error__t parse_descriptions(
+static error__t parse_iterations(
     void *context, const char **line, struct indent_parser *next_parser)
 {
-    size_t line_length = strlen(*line);
-    struct entry_config *config = context;
+    struct fa_entry *entry = context;
+    size_t start = entry->repeat_start;
+    size_t length_to_repeat = entry->field_count - start;
+    unsigned int iterations;
     error__t error =
-        TEST_OK_(line_length < MAX_DESCRIPTIONS_LENGTH,
-            "Line too long");
-
+        parse_uint(line, &iterations)  ?:
+        TEST_OK_(
+            start + iterations * length_to_repeat <= MAX_FIELD_COUNT_PER_ENTRY,
+            "Invalid repeat count");
     if (error)
         return error;
 
-    // Split the line into its tokens from the delimeter
-    char *token, *str, *tofree;
-    tofree = str = strndup(*line, MAX_DESCRIPTIONS_LENGTH);
-    unsigned int count = 0;
-    const char *delimeter = ",";
-    while ((token = strsep(&str, delimeter)))
+    for (unsigned int i = 1; !error  &&  i < iterations; i++)
     {
-        if (count < config->desc_count)
-            config->desc.descriptions[count] = token;
-
-        count++;
+        memcpy(&entry->fields[entry->field_count], &entry->fields[start],
+            length_to_repeat * sizeof(struct fa_field));
+        entry->field_count += length_to_repeat;
     }
+    return error;
+}
 
-    error = TEST_OK_(count == config->desc_count,
-        "Incorrect number of delimeters");
+
+static error__t parse_field_size(
+    void *context, const char **line, struct indent_parser *next_parser)
+{
+    struct fa_field *field = context;
+    return parse_uint64(line, &field->size);
+}
+
+
+static error__t parse_field(
+    void *context, const char **line, struct indent_parser *next_parser)
+{
+    struct fa_entry *entry = context;
+    char field_name[MAX_FIELD_NAME_LENGTH];
+    error__t error = parse_alphanum_name(line, field_name, sizeof(field_name));
     if (error)
-    {
-        free(tofree);
         return error;
+
+    // Check if a field is an embbeded entry, if so flatten the fields
+    for (unsigned int i = 0;
+        !error  &&  i + 1 < entry_count; i++)
+    {
+        struct fa_entry *seen  = &fa_entries[i];
+        if (strcmp(field_name, seen->name) == 0)
+        {
+            error = TEST_OK_(
+                entry->field_count + seen->field_count <=
+                    MAX_FIELD_COUNT_PER_ENTRY, "Too many fields");
+            if (!error)
+            {
+                entry->repeat_start = entry->field_count;
+                memcpy(&entry->fields[entry->field_count], seen->fields,
+                    seen->field_count * sizeof(struct fa_field));
+                entry->field_count += seen->field_count;
+                *next_parser = (struct indent_parser) {
+                    .context = entry,
+                    .parse_line = parse_iterations,
+                };
+            }
+            return error;
+        }
     }
-    else
-        // Need to increment line for the indent parser
-        *line += line_length;
+
+
+    // Normal field
+    char *name;
+    error =
+        TEST_OK_(entry->field_count < MAX_FIELD_COUNT_PER_ENTRY,
+            "Too many fields")  ?:
+        TEST_OK(name = strdup(field_name));
+
+    if (!error)
+    {
+        struct fa_field *field = &entry->fields[entry->field_count++];
+        *field = (struct fa_field) { .id = name };
+        *next_parser = (struct indent_parser) {
+            .context = field,
+            .parse_line = parse_field_size,
+        };
+    }
 
     return error;
- }
+}
 
 
-#define PARSE_BPM(_bpm_type)                                                 \
-    static error__t parse_##_bpm_type(                                       \
-        void *context, const char **line, struct indent_parser *next_parser) \
-    {                                                                        \
-        struct hash_table **table = context;                                 \
-        struct entry_config *config = malloc(sizeof(struct entry_config));   \
-        unsigned int valid_field_mask = (unsigned int)                       \
-            CONCATENATE(TO_UPPER(_bpm_type), _VALID_FIELDS);                 \
-        *config = (struct entry_config) {                                    \
-            .desc_count = TO_UPPER(_bpm_type),                               \
-            .starting_index = curr_index,                                    \
-            .valid_fields = valid_field_mask};                               \
-        *next_parser = (struct indent_parser) {                              \
-            .context = config,                                               \
-            .parse_line = parse_descriptions,                                \
-        };                                                                   \
-        char bpm_name[32];                                                   \
-        return                                                               \
-            parse_alphanum_name(line, bpm_name, ARRAY_SIZE(bpm_name))  ?:    \
-            TEST_OK_(!hash_table_insert(*table, bpm_name, config),           \
-                "Duplicate bpm name (%s)", bpm_name)  ?:                     \
-            DO(curr_index += (unsigned int)                                  \
-                __builtin_popcount(valid_field_mask));                       \
+static error__t parse_entry(
+    void *context, const char **line, struct indent_parser *next_parser)
+{
+    char entry_name[MAX_ENTRY_NAME_LENGTH];
+    char *name;
+    error__t error = parse_name(line, entry_name, sizeof(entry_name))  ?:
+        TEST_OK_(entry_count < MAX_ENTRY_COUNT, "Too many entries") ?:
+        TEST_OK(name = strdup(entry_name));
+    if (!error)
+    {
+        struct fa_entry *entry = &fa_entries[entry_count++];
+        *entry = (struct fa_entry) {
+                .name = name,
+                .fields = calloc(
+                    MAX_FIELD_COUNT_PER_ENTRY, sizeof(struct fa_field)),
+        };
+        *next_parser = (struct indent_parser) {
+            .context = entry,
+            .parse_line = parse_field,
+        };
+    }
+    return error;
+}
+
+/* ************************************************************************* */
+/* Packet Section */
+
+
+static error__t append_field(
+    const char *name, const struct fa_field *generic)
+{
+    struct fa_field *new_list;
+    error__t error = TEST_OK_(new_list = realloc(
+        fa_fields, (field_count + 1) * sizeof(struct fa_field)),
+        "Unable to grow field list");
+    if (error)
+        return error;
+    fa_fields = new_list;
+
+    char *id;
+    error = TEST_OK_(
+        asprintf(&id, "%s-%s", name, generic->id) >= 0,
+        "Unable to allocate field id");
+    if (!error)
+        fa_fields[field_count++] = (struct fa_field) {
+            .id = id,
+            .size = generic->size,
+        };
+    return error;
+}
+
+
+// Flattern the entry ito its subsequent fields
+static error__t parse_subpacket(
+    void *context, const char **line, struct indent_parser *next_parser)
+{
+    const struct fa_entry *entry = context;
+    char instance_name[MAX_INSTANCE_NAME_LENGTH];
+    error__t error = parse_alphanum_name(
+        line, instance_name, sizeof(instance_name));
+
+    for (size_t i = 0; !error  &&  i < entry->field_count; i++)
+        error = append_field(instance_name, &entry->fields[i]);
+    return error;
+}
+
+
+static error__t parse_packet(
+    void *context, const char **line, struct indent_parser *next_parser)
+{
+    char entry_type[MAX_ENTRY_NAME_LENGTH];
+    char *type;
+    error__t error = parse_name(line, entry_type, sizeof(entry_type))  ?:
+        TEST_OK(type = strdup(entry_type));
+
+    for (unsigned int i = 0; !error  &&  i < entry_count; i++)
+    {
+        struct fa_entry *entry = &fa_entries[i];
+        if (strcmp(type, entry->name) == 0)
+        {
+            *next_parser = (struct indent_parser) {
+                .context = entry,
+                .parse_line = parse_subpacket,
+            };
+            return error;
+        }
     }
 
+    return error;
+}
 
-PARSE_BPM(ebpm);
-PARSE_BPM(xbpm);
-PARSE_BPM(dev);
-
-
-struct bpm_config
-{
-    const char *name;
-    error__t (*parse_function) (void *, const char **, struct indent_parser *);
+struct config section_config[] = {
+    { "ENTRIES", parse_entry },
+    { "PACKET" , parse_packet }
 };
-
-#define CONFIG(_bpm_type) \
-    { #_bpm_type, parse_##_bpm_type }
-
-struct bpm_config bpm_config[] = {
-    CONFIG(dev),
-    CONFIG(ebpm),
-    CONFIG(xbpm)
-};
-
 
 static error__t parse_section(
     void *context, const char **line, struct indent_parser *next_parser)
 {
-    char bpm_type[32];
-    error__t error = parse_name(line, bpm_type, sizeof(bpm_type));
+    char section_name[32];
+    error__t error = parse_name(line, section_name, sizeof(section_name));
 
-    for (unsigned int i = 0; !error && i < ARRAY_SIZE(bpm_config); i++)
+    for (unsigned int i = 0; !error && i < ARRAY_SIZE(section_config); i++)
     {
-        if (strncmp(
-            bpm_type, bpm_config[i].name, strlen(bpm_config[i].name)) == 0)
+        if (strncmp(section_name,
+            section_config[i].name, strlen(section_config[i].name)) == 0)
         {
             *next_parser = (struct indent_parser) {
-                .context = context,
-                .parse_line = bpm_config[i].parse_function
+                .parse_line = section_config[i].parse
             };
             return ERROR_OK;
         }
     }
-
-    return error  ?:  FAIL_("Unknown BPM type (%s)", bpm_type);
-}
-
-
-static error__t validate_table(void)
-{
-    size_t count = hash_table_count(index_config);
-    return TEST_OK_((unsigned int) count == output_fa_count,
-        "%lu BPM's are configured, expected %u",
-        count, output_fa_count);
+    return error  ?:  FAIL_("Unknown section type (%s)", section_name);
 }
 
 
 error__t initialise_indexer(const char *config_file)
 {
-    // index_config = hash_table_create(true);
+    fa_entries = malloc(MAX_ENTRY_COUNT * sizeof(struct fa_entry));
+    struct indent_parser parser = {
+      .parse_line = parse_section,
+    };
 
-    // struct indent_parser parser = {
-    //   .context = &index_config,
-    //   .parse_line = parse_section,
-    // };
+    error__t error =
+        parse_indented_file(config_file, &parser);
 
-    // error__t error =
-    //     parse_indented_file(config_file, &parser)  ?:
-    //     validate_table();
-
-    // return error;
+    for (unsigned int i = 0; i < field_count; i++)
+    {
+        struct fa_field field = fa_fields[i];
+        log_message("Name: %s, Size: %zu", field.id, field.size);
+    }
+    return error;
     field_count = 512;
     output_fa_count = 64;
     return ERROR_OK;
@@ -255,7 +297,7 @@ unsigned int fa_field_count(void)
 // Returns the size of the field at id in bytes, returns 0 for out of bounds
 size_t fa_field_size(unsigned int id)
 {
-    return (id > field_count)  ?  0  : fa_field_list[id].size;
+    return (id > field_count)  ?  0  : fa_fields[id].size;
 }
 
 
@@ -285,16 +327,16 @@ ssize_t fa_field_offset(int masked_id)
         return (ssize_t) fa_field_offset_list[masked_id];
 }
 
-error__t write_fa_ids(
-    struct buffered_file *output, const struct filter_mask *archive_mask)
-{
-    const void *key;
-    void *value;
-    size_t ix = 0;
-    while (hash_table_walk(index_config, &ix, &key, &value))
-    {
-        struct entry_config *entry = value;
-        log_message("Name: %s, Starting Index: %u, Valid Fields: %u", (const char *) key, entry->starting_index, entry->valid_fields);
-    }
-    return ERROR_OK;
-}
+// error__t write_fa_ids(
+//     struct buffered_file *output, const struct filter_mask *archive_mask)
+// {
+//     const void *key;
+//     void *value;
+//     size_t ix = 0;
+//     while (hash_table_walk(index_config, &ix, &key, &value))
+//     {
+//         struct entry_config *entry = value;
+//         log_message("Name: %s, Starting Index: %u, Valid Fields: %u", (const char *) key, entry->starting_index, entry->valid_fields);
+//     }
+//     return ERROR_OK;
+// }
