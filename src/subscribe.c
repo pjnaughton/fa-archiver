@@ -47,6 +47,7 @@
 #include "buffer.h"
 #include "socket_server.h"
 #include "reader.h"
+#include "indexer.h"
 #include "disk.h"
 #include "transform.h"
 #include "decimate.h"

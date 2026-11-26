@@ -48,7 +48,7 @@
 #include "buffered_file.h"
 
 #include "buffer.h"
-#include "fa_sniffer.h"
+#include "indexer.h"
 #include "mask.h"
 #include "disk.h"
 #include "transform.h"
@@ -66,7 +66,7 @@ static int disk_fd;
 
 
 static size_t page_size;
-static size_t output_bpm_count;
+static size_t output_field_count;
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Disk header and in-ram data.                                              */
@@ -83,7 +83,7 @@ struct decimated_data **mlock_array;
  * regions directly into memory.  Returns the configured input block size and
  * number of FA ids per capture frame. */
 error__t initialise_disk_writer(
-    const char *file_name, uint32_t *input_block_size, uint32_t *fa_entry_count,
+    const char *file_name, uint32_t *input_block_size,
     unsigned int events_fa_id)
 {
     uint64_t disk_size;
@@ -108,13 +108,7 @@ error__t initialise_disk_writer(
         return error;
 
     *input_block_size = header->input_block_size;
-    *fa_entry_count  = header->fa_entry_count;
-    output_bpm_count = count_mask_bits(
-                &header->archive_mask, header->fa_entry_count);
-
     return
-        TEST_IO(mlock_array =
-            calloc(output_bpm_count, sizeof(struct decimated_data *)))  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
@@ -316,7 +310,7 @@ static void do_ddlock_command(struct node *node)
     struct decimated_data **lock_addrs = node->addrs;
 
     // For now dont worry about overlap just unlock and relock all the array
-    for (unsigned int i = 0; i < output_bpm_count; i++)
+    for (unsigned int i = 0; i < output_field_count; i++)
         error_report(
             IF(dd_mlocked,
                 TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE))
@@ -324,7 +318,7 @@ static void do_ddlock_command(struct node *node)
             TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
 
     memmove(mlock_array,
-        lock_addrs, output_bpm_count * sizeof(struct decimated_data *));
+        lock_addrs, output_field_count * sizeof(struct decimated_data *));
     free(lock_addrs);
     dd_mlocked = true;
 }
@@ -369,11 +363,11 @@ void schedule_dd_mlock(unsigned int offset, off64_t stride)
 {
     struct decimated_data **lock_addrs;
     error__t error = TEST_OK(lock_addrs =
-        calloc(output_bpm_count, sizeof(struct decimated_data *)));
+        calloc(output_field_count, sizeof(struct decimated_data *)));
     if (error_report(error))
         return;
 
-    for (unsigned int i = 0; i < output_bpm_count; i++)
+    for (unsigned int i = 0; i < output_field_count; i++)
         lock_addrs[i] = dd_data + offset + i * stride;
 
     struct node node = (struct node) {
@@ -479,9 +473,9 @@ static pthread_t transform_id;
 static pthread_t writer_id;
 static pthread_t dd_id;
 
-error__t start_disk_writer(struct buffer *fa_buffer)
+error__t start_disk_writer(struct buffer *input_buffer)
 {
-    reader = open_reader(fa_buffer, true);
+    reader = open_reader(input_buffer, true);
     return
         TEST_PTHREAD(pthread_create(&writer_id, NULL, writer_thread, NULL))  ?:
         TEST_PTHREAD(pthread_create(&dd_id, NULL, dd_thread, NULL))  ?:

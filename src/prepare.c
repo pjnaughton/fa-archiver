@@ -48,8 +48,9 @@
 #include "parse.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
+#include "indexer.h"
 #include "mask.h"
+
 #include "disk.h"
 
 
@@ -57,7 +58,6 @@
 /* An experiment shows that a disk block transfer size of 512K is optimal in the
  * sense of being the largest single block transfer size. */
 #define K               1024
-#define FA_BLOCK_SIZE   (512 * K)    // Default block size for device IO
 
 
 /*****************************************************************************/
@@ -65,6 +65,7 @@
 /*****************************************************************************/
 
 static const char *file_name;
+static const char *layout_config_file;
 static bool file_size_given = false;
 static uint64_t file_size;
 static struct filter_mask archive_mask;
@@ -92,7 +93,7 @@ static bool convert_timestamps = false;
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [<options>] <capture-mask> <file-name>\n"
+"Usage: %s [<options>] <capture-mask> <layout-file-name> <file-name>\n"
 "or:    %s -H [<H-options>] <file-name>\n"
 "\n"
 "Prepares or reinitalises a disk file <file-name> for use as an FA sniffer\n"
@@ -279,11 +280,12 @@ static error__t process_args(int argc, char *const argv[])
     else
         return
             process_opts(&argc, &argv)  ?:
-            TEST_OK_(argc == 2, "Wrong number of arguments")  ?:
+            TEST_OK_(argc == 3, "Wrong number of arguments")  ?:
             ERROR_EXTEND(DO_PARSE(
                 parse_mask, argv[0], fa_entry_count, &archive_mask),
                 "capture mask") ?:
-            DO(file_name = argv[1]);
+            DO(layout_config_file = argv[1])  ?:
+            DO(file_name = argv[2]);
 }
 
 
@@ -309,25 +311,29 @@ static error__t reset_index(int file_fd, size_t index_data_size)
     return error;
 }
 
-static error__t prepare_new_header(struct disk_header *header)
+static error__t prepare_new_header(
+    struct disk_header *header, unsigned int field_count,
+    size_t input_line_size)
 {
     return
         initialise_header(header,
             &archive_mask, file_size,
             input_block_size, major_sample_count,
             first_decimation, second_decimation, sample_frequency,
-            timestamp_iir, fa_entry_count)  ?:
+            timestamp_iir, field_count, input_line_size)  ?:
         DO(print_header(stdout, header));
 }
 
-static error__t write_new_header(int file_fd, size_t *written)
+static error__t write_new_header(
+    int file_fd, size_t *written,
+    unsigned int field_count, size_t input_line_size)
 {
     struct disk_header *header;
     ssize_t _written;
     error__t error =
         TEST_OK(header = valloc(DISK_HEADER_SIZE))  ?:
         DO(memset(header, 0, DISK_HEADER_SIZE))  ?:
-        prepare_new_header(header)  ?:
+        prepare_new_header(header, field_count, input_line_size)  ?:
         TEST_IO(lseek(file_fd, 0, SEEK_SET))  ?:
         DO(_written = write(file_fd, header, DISK_HEADER_SIZE))  ?:
         TEST_OK(_written == DISK_HEADER_SIZE) ?:
@@ -461,7 +467,7 @@ static error__t prepare_read_only(void)
 
 
 /* Prepare dummy header and report what would be written. */
-static error__t prepare_dry_run(void)
+static error__t prepare_dry_run(unsigned int field_count, size_t input_line_size)
 {
     int file_fd;
     struct disk_header header = {};
@@ -473,13 +479,13 @@ static error__t prepare_dry_run(void)
                 get_filesize(file_fd, &file_size),
 
                 TEST_IO(close(file_fd))))  ?:
-        prepare_new_header(&header);
+        prepare_new_header(&header, field_count, input_line_size);
 }
 
 
 /* Actually do the work of creating a header and initialising the data store (if
  * required). */
-static error__t prepare_create(void)
+static error__t prepare_create(unsigned int field_count, size_t input_line_size)
 {
     int file_fd;
     int open_flags =
@@ -493,7 +499,7 @@ static error__t prepare_create(void)
             lock_archive(file_fd)  ?:
             IF(!file_size_given,
                 get_filesize(file_fd, &file_size))  ?:
-            write_new_header(file_fd, &written)  ?:
+            write_new_header(file_fd, &written, field_count, input_line_size)  ?:
             IF(file_size_given,
                 IF_ELSE(quiet_allocate,
                     /* posix_fallocate is marginally faster but shows no sign of
@@ -517,9 +523,13 @@ int main(int argc, char **argv)
     if (read_only)
        error = prepare_read_only();
     else if (dry_run)
-       error = prepare_dry_run();
+        error =
+            initialise_indexer(layout_config_file)  ?:
+            prepare_dry_run(fa_field_count(), (size_t) fa_field_offset(-1));
     else
-       error = prepare_create();
+        error =
+            initialise_indexer(layout_config_file)  ?:
+            prepare_create(fa_field_count(), (size_t) fa_field_offset(-1));
 
     return error_report(error) ? 2 : 0;
 }

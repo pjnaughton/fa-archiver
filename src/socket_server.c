@@ -19,7 +19,7 @@
 #include "locking.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
+#include "indexer.h"
 #include "archiver.h"
 #include "mask.h"
 #include "buffer.h"
@@ -184,7 +184,7 @@ static bool write_mask(struct buffered_file *file)
 
 static error__t write_status(struct buffered_file *file)
 {
-    struct fa_status status;
+    struct io_status status;
     return
         TEST_OK_(
             get_sniffer_status(&status), "Failed to get sniffer status") ?:

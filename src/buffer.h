@@ -53,6 +53,14 @@ struct buffer;
 /* A single reader connected to a buffer. */
 struct reader_state;
 
+typedef uint8_t* input_block_t;
+typedef uint8_t* input_row_t;
+
+struct input_row {
+   size_t offset;
+   struct fa_field *field;
+};
+
 /* Helper routine for getting current timestamp. */
 uint64_t get_timestamp(void);
 

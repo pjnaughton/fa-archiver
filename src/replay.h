@@ -29,5 +29,4 @@
 
 /* Sniffer interface for replay. */
 error__t initialise_replay(
-    const char *replay_filename, unsigned int fa_entry_count,
-    const struct sniffer_context **context);
+    const char *replay_filename, const struct sniffer_context **context);

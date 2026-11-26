@@ -50,10 +50,14 @@
 #include "parse.h"
 
 #include "buffered_file.h"
-#include "fa_sniffer.h"
+#include "indexer.h"
 
 #include "mask.h"
 
+/* Count of IDs being stored. */
+static unsigned int output_id_count;
+/* Holds index of the row in the input block of the entries which are captured */
+static unsigned int *capture_mask;
 
 unsigned int count_mask_bits(
     const struct filter_mask *mask, unsigned int fa_entry_count)
@@ -228,127 +232,26 @@ unsigned int format_mask(
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Support for list of FA ids. */
 
-struct fa_id_list {
-    const char *description;
-    const char *x_name;
-    const char *y_name;
-};
-
-static struct fa_id_list *fa_id_list;
-static uint32_t id_list_length;
-
-
-/* Parses a white-space delimited word if present, returns false if nothing
- * found and assigns NULL to result. */
-static bool maybe_parse_word(const char **string, const char **result)
+void initialise_capture_mask(struct filter_mask *mask)
 {
-    const char *start = *string;
-    const char *end = strchrnul(start, ' ');
-    if (end == start)
+    output_id_count = count_mask_bits(mask, fa_field_count());
+    capture_mask = malloc(output_id_count * sizeof(unsigned int));
+    unsigned int tally = 0;
+    for (unsigned int i = 0;
+        i < output_id_count && tally < output_id_count; i++)
     {
-        *result = NULL;
-        return false;
+        if (test_mask_bit(mask, i))
+            capture_mask[tally++] = i;
     }
-    else
-    {
-        size_t length = (size_t) (end - start);
-        char *word = malloc(length + 1);
-        memcpy(word, start, length);
-        word[length] = '\0';
-        *string = end;
-        *result = word;
-        return true;
-    }
+    ASSERT_OK(tally == output_id_count);
 }
 
-/* Each line in the file consists of up to four whitespace separated fields:
- *  id [description] [x_name] [y_name]
- */
-static error__t parse_fa_id_line(const char **line, bool seen[])
+unsigned int unmask_id(unsigned int id)
 {
-    int id;
-    error__t error =
-        parse_int(line, &id)  ?:
-        TEST_OK_(0 <= id  &&  (uint32_t) id < id_list_length,
-            "FA id %d out of range", id)  ?:
-        TEST_OK_(!seen[id], "FA id %u repeated", id);
-    if (!error)
-    {
-        seen[id] = true;
-        struct fa_id_list *entry = &fa_id_list[id];
-        IGNORE(
-            DO(skip_whitespace(line))  ?:
-            TEST_OK(maybe_parse_word(line, &entry->description))  ?:
-            DO(skip_whitespace(line))  ?:
-            TEST_OK(maybe_parse_word(line, &entry->x_name))  ?:
-            DO(skip_whitespace(line))  ?:
-            TEST_OK(maybe_parse_word(line, &entry->y_name)));
-    }
-    return error;
+    return capture_mask[id];
 }
 
-static error__t load_fa_ids_file(const char *filename)
+unsigned int total_masked_fields(void)
 {
-    FILE *input;
-    error__t error = TEST_OK_(input = fopen(filename, "r"),
-        "Unable to open IDs file \"%s\"", filename);
-    if (!error)
-    {
-        bool seen[id_list_length];
-        memset(seen, 0, id_list_length * sizeof(bool));
-
-        char line[1024];
-        while (!error  &&  fgets(line, sizeof(line), input))
-        {
-            /* Check the line hasn't been truncated.  This also complains if the
-             * file ends without a newline, but that's too bad. */
-            char *eol;
-            const char *pLine = line;
-            error =
-                TEST_OK_(eol = strchr(line, '\n'),
-                    "Line truncated or missing newline at end of file")  ?:
-                DO(*eol = '\0')  ?:
-                /* Fixed format: blank lines or lines beginning with # are
-                 * ignored, all other lines must be a number followed by
-                 * optional whitespace followed by an optional description. */
-                IF(line[0] != '\0'  &&  line[0] != '#',
-                    ERROR_EXTEND(parse_fa_id_line(&pLine, seen), "FA ID file"));
-        }
-        fclose(input);
-    }
-    return error;
-}
-
-error__t load_fa_ids(const char *filename, uint32_t fa_entry_count)
-{
-    return
-        TEST_IO(
-            fa_id_list = calloc(fa_entry_count, sizeof(struct fa_id_list)))  ?:
-        DO(id_list_length = fa_entry_count)  ?:
-        IF(filename, load_fa_ids_file(filename));
-}
-
-
-error__t write_fa_ids(
-    struct buffered_file *output, const struct filter_mask *archive_mask)
-{
-    error__t error = ERROR_OK;
-    for (uint32_t id = 0; !error  &&  id < id_list_length; id ++)
-    {
-        struct fa_id_list *entry = &fa_id_list[id];
-        bool archived = test_mask_bit(archive_mask, id);
-        if (archived  ||  entry->description)
-        {
-            char *buffer = NULL;
-            error =
-                TEST_IO(asprintf(&buffer, "%c%u %s %s %s\n",
-                    archived ? '*' : ' ', id,
-                    entry->x_name ?: "X", entry->y_name ?: "Y",
-                    entry->description ?: ""))  ?:
-                TEST_OK_(bf_write_string(output, buffer, strlen(buffer)),
-                    "Unable to write response");
-            free(buffer);
-        }
-    }
-    return error;
+    return output_id_count;
 }

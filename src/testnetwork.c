@@ -18,9 +18,11 @@
 #include "error.h"
 #include "parse.h"
 
-#include "fa_sniffer.h"
+#include "indexer.h"
 #include "network.h"
 
+#define NUM_WORDS 64
+#define NUM_PACKETS 10
 
 #define NS_S    1000000000      // 1e9 ns per second
 #define NS_US   1000            // 1e3 ns per microsecond
@@ -69,26 +71,23 @@ static error__t wait_for_deadline(const struct timespec *deadline)
 }
 
 
-static void prepare_payload(struct network_packet *payload, unsigned int step)
+static void prepare_payload(uint8_t **payload, unsigned int step)
 {
     uint64_t base_value = 0x0101010101010101;
     for (unsigned int i = 0; i < NUM_WORDS * NUM_PACKETS; i++)
     {
-        struct fa_entry *packet_data = payload->payload + i;
+        uint8_t *packet = *payload + i*(sizeof(base_value) / sizeof(uint8_t));
         unsigned int payload_number = (i / NUM_WORDS) + 1;
         unsigned int word_number = (i % NUM_WORDS);
         uint64_t entry =
                 ((base_value * payload_number) + (base_value * word_number));
-        *packet_data = (struct fa_entry) {
-            .x = (int32_t) entry >> 32,
-            .y = (int32_t) entry
-        };
+        memcpy(packet, &entry, sizeof(base_value));
     };
 }
 
 
 static error__t send_payload(
-     int sock, const struct network_packet *payload,
+     int sock, uint8_t **payload,
     const struct timespec *deadline)
 {
     struct sockaddr_in skaddr = {
@@ -110,10 +109,10 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        struct network_packet payload;
-        prepare_payload(&payload, i);
+        uint8_t *payload[fa_input_line_size()];
+        prepare_payload(payload, i);
         advance_deadline(&deadline);
-        error = send_payload(sock, &payload, &deadline);
+        error = send_payload(sock, payload, &deadline);
     }
     return error;
 }
@@ -176,7 +175,6 @@ static error__t process_args(int argc, char *argv[])
 
 int main(int argc, char *argv[])
 {
-    COMPILE_ASSERT(NETWORK_PACKET_SIZE == 5126);
     error__t error = process_args(argc, argv);
     if (ip_address == NULL)
         ip_address = "127.0.0.1";

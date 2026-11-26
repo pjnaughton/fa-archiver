@@ -46,9 +46,9 @@
 
 #include "fa_sniffer.h"
 #include "mask.h"
+#include "buffer.h"
 #include "matlab.h"
 #include "sniffer.h"
-#include "buffer.h"
 
 #include "replay.h"
 
@@ -285,10 +285,13 @@ static const struct sniffer_context sniffer_replay = {
 
 
 error__t initialise_replay(
-    const char *replay_filename, unsigned int _fa_entry_count,
+    const char *replay_filename,
     const struct sniffer_context **context)
 {
-    fa_entry_count = _fa_entry_count;
+
+    // Duct tape!!!!
+    // FIle will need a large change
+    fa_entry_count = 512;
 
     int file;
     struct region region;

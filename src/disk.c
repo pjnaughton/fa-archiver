@@ -28,6 +28,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <inttypes.h>
@@ -47,7 +48,7 @@
 #include "error.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
+#include "indexer.h"
 #include "mask.h"
 
 #include "disk.h"
@@ -90,9 +91,10 @@ error__t initialise_header(
     uint32_t second_decimation,
     double sample_frequency,
     double timestamp_iir,
-    uint32_t fa_entry_count)
+    uint32_t fa_field_count,
+    size_t fa_archived_line_size)
 {
-    uint32_t archive_mask_count = count_mask_bits(archive_mask, fa_entry_count);
+    uint32_t archive_mask_count = count_mask_bits(archive_mask, fa_field_count);
 
     /* Header signature. */
     memset(header, 0, sizeof(*header));
@@ -105,18 +107,22 @@ error__t initialise_header(
     header->first_decimation_log2 = uint_log2(first_decimation);
     header->second_decimation_log2 = uint_log2(second_decimation);
     header->input_block_size = input_block_size;
-    header->fa_entry_count = fa_entry_count;
+    header->fa_entry_count = fa_field_count;
     header->timestamp_iir = timestamp_iir;
 
     /* Compute the fixed size parameters describing the data layout. */
     header->major_sample_count = major_sample_count;
     header->d_sample_count = header->major_sample_count / first_decimation;
     header->dd_sample_count = header->d_sample_count / second_decimation;
-    header->major_block_size = (uint32_t) (
-        archive_mask_count * (
-            header->major_sample_count * FA_ENTRY_SIZE +
-            header->d_sample_count * sizeof(struct decimated_data)));
 
+    header->major_block_size =
+        (uint32_t) (
+                header->major_sample_count * fa_archived_line_size +
+             (uint32_t) (archive_mask_count * header->d_sample_count) * sizeof(struct decimated_data));
+
+    log_message("%u", header->major_block_size);
+
+    log_message("Archive count: %u, sample count: %u, fa_field_total_size: %zu, d_sample_count: %d", archive_mask_count, header->major_sample_count, fa_archived_line_size, header->d_sample_count);
     /* Computing the total number of samples (we count in major blocks) is a
      * little tricky, as we have to fit everything into file_size including
      * all the auxiliary data structures.  What makes things more tricky is
@@ -192,9 +198,9 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 {
     COMPILE_ASSERT(sizeof(struct disk_header) <= DISK_HEADER_SIZE);
 
-    size_t fa_frame_size = header->fa_entry_count * FA_ENTRY_SIZE;
+    size_t fa_line_size = fa_input_line_size();
     uint32_t input_sample_count =
-        (uint32_t) (header->input_block_size / fa_frame_size);
+        (uint32_t) (header->input_block_size / fa_line_size);
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
     unsigned int archive_mask_count;
@@ -234,14 +240,13 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->dd_sample_count, second_decimation,
                 header->d_sample_count)  ?:
         TEST_OK_(
-            header->archive_mask_count * (
-                header->major_sample_count * FA_ENTRY_SIZE +
-                header->d_sample_count * sizeof(struct decimated_data)) ==
+                header->major_sample_count * (size_t) fa_field_offset(-1) +
+            (size_t) header->archive_mask_count * header->d_sample_count * sizeof(struct decimated_data) ==
             header->major_block_size,
             "Invalid major block size: "
-            "%"PRIu32" * (%"PRIu32" * %zd + %"PRIu32" * %zd) != %"PRIu32,
+             "%u * %ld + %u *%u * %ld) != %u",
+                header->major_sample_count, fa_field_offset(-1),
                 header->archive_mask_count,
-                header->major_sample_count, FA_ENTRY_SIZE,
                 header->d_sample_count, sizeof(struct decimated_data),
                 header->major_block_size)  ?:
         TEST_OK_(
@@ -317,9 +322,9 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
             header->major_sample_count > 1, "Output block size too small")  ?:
         TEST_OK_(header->major_block_count > 1, "Data file too small")  ?:
         TEST_OK_(
-            header->input_block_size % fa_frame_size == 0,
+            header->input_block_size % fa_line_size == 0,
             "Input block size doesn't match frame size: %"PRIu32", %d",
-                header->input_block_size, fa_frame_size == 0)  ?:
+                header->input_block_size, fa_line_size == 0)  ?:
         TEST_OK_(
             header->major_sample_count % input_sample_count == 0,
             "Input and major block sizes don't match: %"PRIu32", %d",
@@ -351,7 +356,6 @@ void print_header(FILE *out, struct disk_header *header)
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
     double seconds = (double) total_sample_count / sample_frequency;
-    size_t fa_frame_size = header->fa_entry_count * FA_ENTRY_SIZE;
     fprintf(out,
         "FA sniffer archive: %.7s, v%d.\n"
         "Archiving: %s\n    BPMS: %s\n"
@@ -371,7 +375,8 @@ void print_header(FILE *out, struct disk_header *header)
         mask_string, format_string,
         first_decimation, second_decimation,
             first_decimation * second_decimation, header->archive_mask_count,
-        header->input_block_size, header->input_block_size / fa_frame_size,
+        header->input_block_size,
+            header->input_block_size / fa_input_line_size(),
             header->fa_entry_count,
         header->major_block_size, header->major_sample_count,
         header->major_block_count, total_sample_count, header->total_data_size,
@@ -405,4 +410,32 @@ error__t get_filesize(int disk_fd, uint64_t *file_size)
             DO(*file_size = (uint64_t) st.st_size)  ?:
             TEST_OK_(*file_size > 0,
                 "Zero file size.  Maybe stat failed?"));
+}
+
+
+/* Two helper routines for converting sample number (within a major block) and
+ * bpm id (as an index into the archive mask) into offsets into a major block
+ * for both FA and D data. */
+error__t _pure fa_data_offset(
+    struct disk_header *header, unsigned int sample,
+    unsigned int id, size_t *result)
+{
+    ssize_t field_offset;
+    error__t error = TEST_OK(field_offset = fa_field_offset((int) id));
+    *result = (size_t) field_offset * header->major_sample_count +
+           sample * fa_field_size(unmask_id(id));
+    return error;
+}
+
+
+error__t _pure d_data_offset(
+    struct disk_header *header, unsigned int sample,
+    unsigned int id, size_t *result)
+{
+    ssize_t field_offset;
+    error__t error = TEST_OK(field_offset = fa_field_offset((int) id));
+    *result =
+        header->major_sample_count * (size_t)fa_field_offset(-1) +
+        sizeof(struct decimated_data) * ((size_t) field_offset * header->d_sample_count + sample);
+    return error;
 }

@@ -28,7 +28,7 @@
  */
 
 struct decimated_data {
-    struct fa_entry mean, min, max, std;
+    int32_t mean, min, max, std;
 };
 
 #define DECIMATED_DATA_SIZE sizeof(struct decimated_data)
@@ -151,23 +151,13 @@ struct data_index {
 #define DISK_VERSION        5
 
 
-/* Two helper routines for converting sample number (within a major block) and
- * bpm id (as an index into the archive mask) into offsets into a major block
- * for both FA and D data. */
-static inline size_t _pure fa_data_offset(
-    struct disk_header *header, unsigned int sample, unsigned int id)
-{
-    return FA_ENTRY_SIZE * (id * header->major_sample_count + sample);
-}
-static inline size_t _pure d_data_offset(
-    struct disk_header *header, unsigned int sample, unsigned int id)
-{
-    return
-        FA_ENTRY_SIZE *
-            header->major_sample_count * header->archive_mask_count +
-        sizeof(struct decimated_data) * (id * header->d_sample_count + sample);
-}
+error__t _pure fa_data_offset(
+    struct disk_header *header, unsigned int sample,
+    unsigned int id, size_t *result);
 
+error__t _pure d_data_offset(
+    struct disk_header *header, unsigned int sample,
+    unsigned int id, size_t *result);
 
 /* Prepare a fresh disk header with the specified parameters:
  *
@@ -199,7 +189,8 @@ error__t initialise_header(
     uint32_t second_decimation,
     double sample_frequency,
     double timestamp_iir,
-    uint32_t fa_entry_count);
+    uint32_t fa_field_count,
+    size_t fa_field_total_size);
 /* Reads the file size of the given file. */
 error__t get_filesize(int disk_fd, uint64_t *file_size);
 /* Checks the given header for consistency. */

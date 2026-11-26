@@ -29,11 +29,23 @@
 
 /* Abstraction of sniffer device interface so we can implement debug or
  * alternate versions of the sniffer. */
+
+struct io_status {
+    uint32_t status;                // Hardware link status
+    uint32_t partner;               // Associated link partner
+    uint32_t last_interrupt;        // Status word from last interrupt
+    uint32_t frame_errors;          // Hardware counts of communication errors
+    uint32_t soft_errors;           //  accumulated since hardware initialised
+    uint32_t hard_errors;
+    uint8_t running;                // True if connection currently active
+    uint8_t overrun;                // True if a buffer overrun occurred
+} __attribute__((packed));
+
 struct sniffer_context
 {
     error__t (*reset)(void);
-    error__t (*read)(struct fa_row *block, size_t block_size, uint64_t *timestamp);
-    error__t (*status)(struct fa_status *status);
+    error__t (*read)(input_block_t *block, size_t block_size, uint64_t *timestamp);
+    error__t (*status)(struct io_status *status);
     error__t (*interrupt)(void);
 };
 
@@ -47,8 +59,7 @@ void configure_sniffer(
     struct buffer *buffer, const struct sniffer_context *sniffer_context);
 error__t start_sniffer(bool boost_priority);
 
-
-error__t get_sniffer_status(struct fa_status *status);
+error__t get_sniffer_status(struct io_status *status);
 error__t interrupt_sniffer(void);
 
 void terminate_sniffer(void);

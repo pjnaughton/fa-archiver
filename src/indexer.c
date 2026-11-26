@@ -15,11 +15,37 @@
 #include "hashtable.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
-
 #include "mask.h"
 
 #include "indexer.h"
+
+struct fa_field {
+    size_t size;
+};
+
+
+struct fa_entry {
+    struct fa_field *fields;
+    size_t field_count;
+    size_t size;
+};
+
+
+struct fa_description {
+    const char *description;
+    const char *x_name;
+    const char *y_name;
+};
+
+
+static struct fa_description *fa_description_list;
+
+/* Total number of fields found in the configuration file */
+static unsigned int field_count;
+/* Contains the size of each field in the configuration file */
+static struct fa_field *fa_field_list;
+/* Contains the offset of each field in the configuration file */
+static size_t *fa_field_offset_list;
 
 #define MAX_DESCRIPTIONS_LENGTH 1024
 
@@ -200,21 +226,75 @@ static error__t validate_table(void)
 }
 
 
-error__t initialise_indexer(
-    const char *config_file, unsigned int fa_entry_count,
-    const struct filter_mask *mask)
+error__t initialise_indexer(const char *config_file)
 {
-    output_fa_count = count_mask_bits(mask, fa_entry_count);
-    index_config = hash_table_create(true);
+    // index_config = hash_table_create(true);
 
-    struct indent_parser parser = {
-      .context = &index_config,
-      .parse_line = parse_section,
-    };
+    // struct indent_parser parser = {
+    //   .context = &index_config,
+    //   .parse_line = parse_section,
+    // };
 
-    error__t error =
-        parse_indented_file(config_file, &parser)  ?:
-        validate_table();
+    // error__t error =
+    //     parse_indented_file(config_file, &parser)  ?:
+    //     validate_table();
 
-    return error;
+    // return error;
+    field_count = 512;
+    output_fa_count = 64;
+    return ERROR_OK;
+}
+
+
+// Returns total amount of fields
+unsigned int fa_field_count(void)
+{
+    return field_count;
+}
+
+// Returns the size of the field at id in bytes, returns 0 for out of bounds
+size_t fa_field_size(unsigned int id)
+{
+    return (id > field_count)  ?  0  : fa_field_list[id].size;
+}
+
+
+// Returns the size of the input defined in the configuration file
+size_t fa_input_line_size(void)
+{
+    // size_t sum = 0;
+    // for (unsigned int id = 0; id < field_count; id++)
+    //     sum += fa_field_size(id);
+
+    // return sum;
+
+    return (size_t) field_count * 64;
+}
+
+
+// Returns the offset of field at masked_id in bytes, returns -1 for out of bounds.
+// masked_id of -1 returns the total size of the masked field array.
+ssize_t fa_field_offset(int masked_id)
+{
+    if (masked_id < -1 || masked_id >= (int) output_fa_count)
+        return -1;
+    if (masked_id == -1)
+        return (ssize_t) field_count * output_fa_count;
+        // return (ssize_t) fa_field_offset_list[output_fa_count - 1];
+    else
+        return (ssize_t) fa_field_offset_list[masked_id];
+}
+
+error__t write_fa_ids(
+    struct buffered_file *output, const struct filter_mask *archive_mask)
+{
+    const void *key;
+    void *value;
+    size_t ix = 0;
+    while (hash_table_walk(index_config, &ix, &key, &value))
+    {
+        struct entry_config *entry = value;
+        log_message("Name: %s, Starting Index: %u, Valid Fields: %u", (const char *) key, entry->starting_index, entry->valid_fields);
+    }
+    return ERROR_OK;
 }
