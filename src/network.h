@@ -33,47 +33,6 @@
 
  #include "stdint.h"
 
-typedef struct {
-    uint8_t l;
-    uint8_t m;
-    uint8_t h;
-} u24;
-
-
-struct ebpm_packet {
-    u24 x;
-    u24 y;
-    u24 s;
-    int8_t  pshift : 4;
-    u24 q;
-    int16_t pa;
-    int16_t pb;
-    int16_t pc;
-    int16_t pd;
-} __attribute__((packed));
-
-
-struct xbpm_packet {
-    u24 x;
-    u24 y;
-    u24 s;
-    u24 q;
-} __attribute__((packed));
-
-
-struct corrector_data {
-    u24 sp0;
-    u24 sp1;
-    u24 sp2;
-    u24 sp3;
-} __attribute__((packed));
-
-
-struct frc_packet {
-    struct corrector_data frc[10];
-} __attribute__((packed));
-
-
 
 #define MAX_PACKET_SIZE 9000
 

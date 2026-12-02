@@ -23,8 +23,7 @@
 #include "sniffer.h"
 #include "network.h"
 
-#define NUM_WORDS 64
-#define NUM_PACKETS 10
+#define NUM_VALUES 256
 
 #define NS_S    1000000000      // 1e9 ns per second
 #define NS_US   1000            // 1e3 ns per microsecond
@@ -73,23 +72,16 @@ static error__t wait_for_deadline(const struct timespec *deadline)
 }
 
 
-static void prepare_payload(uint8_t **payload, unsigned int step)
+static void prepare_payload(uint64_t *payload, unsigned int step)
 {
     uint64_t base_value = 0x0101010101010101;
-    for (unsigned int i = 0; i < NUM_WORDS * NUM_PACKETS; i++)
-    {
-        uint8_t *packet = *payload + i*(sizeof(base_value) / sizeof(uint8_t));
-        unsigned int payload_number = (i / NUM_WORDS) + 1;
-        unsigned int word_number = (i % NUM_WORDS);
-        uint64_t entry =
-                ((base_value * payload_number) + (base_value * word_number));
-        memcpy(packet, &entry, sizeof(base_value));
-    };
+    for (unsigned int i = 0; i < NUM_VALUES; i++)
+        payload[i] = base_value * i;
 }
 
 
 static error__t send_payload(
-     int sock, uint8_t **payload,
+    int sock, uint64_t *payload, size_t size,
     const struct timespec *deadline)
 {
     struct sockaddr_in skaddr = {
@@ -99,7 +91,7 @@ static error__t send_payload(
     };
     return
         wait_for_deadline(deadline)  ?:
-        TEST_IO(sendto(sock, payload, sizeof(*payload), 0,
+        TEST_IO(sendto(sock, payload, size, 0,
             (struct sockaddr_in *) &skaddr, sizeof(skaddr)));
 }
 
@@ -111,10 +103,10 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        uint8_t *payload[get_input_line_size()];
+        uint64_t payload[640];
         prepare_payload(payload, i);
         advance_deadline(&deadline);
-        error = send_payload(sock, payload, &deadline);
+        error = send_payload(sock, payload, sizeof(payload), &deadline);
     }
     return error;
 }
@@ -132,7 +124,7 @@ static error__t send_message(void)
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [options]\n"
+"Usage: %s [options] <packet size>\n"
 "Sends UDP packets to the fa-archiver\n"
 "Options:\n"
 "    -h: Show this message\n"
