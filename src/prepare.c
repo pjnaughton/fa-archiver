@@ -92,7 +92,7 @@ static bool convert_timestamps = false;
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [<options>] <capture-mask> <layout-file-name> <file-name>\n"
+"Usage: %s [<options>] <layout-file-name> <capture-mask> <file-name>\n"
 "or:    %s -H [<H-options>] <file-name>\n"
 "\n"
 "Prepares or reinitalises a disk file <file-name> for use as an FA sniffer\n"
@@ -103,7 +103,6 @@ static void usage(const char *argv0)
 "The following options can be given:\n"
 "   -s:  Specify size of file.  The file will be resized to the given size\n"
 "        all disk blocks allocated.  Optional if the file already exists.\n"
-"   -N:  Specify number of FA entries in a single block, default is 256.\n"
 "   -I:  Specify input block size for reads from FA sniffer device.  The\n"
 "        default value is %"PRIu32" bytes.\n"
 "   -M:  Specify number of samples in a single capture to disk.  The default\n"
