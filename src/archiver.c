@@ -127,13 +127,12 @@ static unsigned int events_fa_id = (unsigned int) -1;
 static void usage(void)
 {
     printf(
-"Usage: %s [options] <archive-file>\n"
+"Usage: %s [options] <layout-config-file> <archive-file>\n"
 "Captures continuous FA streaming data to the specified <archive-file>.\n"
 "\n"
 "Options:\n"
 "    -c:  Specify decimation configuration file.  If this is specified then\n"
 "         streaming decimated data will be available for subscription.\n"
-"    -l:  Specify list of FA ids for reporting to clients\n"
 "    -n:  Specify server name to announce to clients\n"
 "    -d:  Specify device to use for FA sniffer (default /dev/fa_sniffer0)\n"
 "    -r   Run sniffer thread at boosted priority.  Needs real time support\n"
@@ -225,9 +224,10 @@ static error__t process_args(int argc, char **argv)
 {
     error__t error =
         process_options(&argc, &argv)  ?:
-        TEST_OK_(argc == 1, "Try `%s -h` for usage", argv0);
+        TEST_OK_(argc == 2, "Try `%s -h` for usage", argv0);
 
-    output_filename = argv[0];
+    fa_config_list = argv[0];
+    output_filename = argv[1];
     verbose_logging(verbose);
     return error;
 }
