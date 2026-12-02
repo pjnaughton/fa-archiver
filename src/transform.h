@@ -30,7 +30,7 @@
  struct decimated_data;
 /* Processes a single input block by transposing and decimation.  If a major
  * block is filled then it is also written to disk. */
-void process_block(const void *read_block, uint64_t timestamp);
+void process_block(const uint8_t *read_block, uint64_t timestamp);
 
 
 /* Interlocked access. */
@@ -62,10 +62,10 @@ const struct data_index *_const read_index(unsigned int ix);
  * constant header fields. */
 const struct disk_header *_const get_header(void);
 
-
 error__t transpose_batch(
-    const input_row_t **line_batch, input_block_t *output,
-    unsigned int batch_size, size_t num_cols, size_t offset);
+    const uint8_t *const line_batch[], uint8_t *output,
+    unsigned int batch_size, size_t num_cols, size_t column_offset);
+
 
 void initialise_transform(
     struct disk_header *header, struct data_index *data_index,

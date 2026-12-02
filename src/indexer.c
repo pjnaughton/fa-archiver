@@ -272,14 +272,10 @@ error__t initialise_offset_list(void)
     unsigned int sum = 0;
     for (unsigned int i = 0; !error  &&  i < total_masked_fields(); i++)
     {
-        sum += fa_fields[unmask_id(i)].size;
+        sum += (unsigned int) get_field_size(unmask_id(i));
         fa_field_offset_list[i] = sum;
     }
 
-    for (unsigned int i = 0; !error  &&  i < total_masked_fields(); i++)
-    {
-        log_message("Offset: %u", fa_field_offset_list[i]);
-    }
     return error;
 }
 
@@ -293,12 +289,6 @@ error__t initialise_field_list(const char *config_file)
 
     error__t error =
         parse_indented_file(config_file, &parser);
-    for (unsigned int i = 0; i < field_count; i++)
-    {
-        struct fa_field field = fa_fields[i];
-        log_message("Name: %s, Size: %zu", field.id, field.size);
-    }
-
     return error;
 }
 
@@ -312,7 +302,7 @@ unsigned int get_field_count(void)
 // Returns the size of the field at id in bytes, returns 0 for out of bounds
 size_t get_field_size(unsigned int id)
 {
-    return (id > field_count)  ?  0  : fa_fields[id].size;
+    return (id > field_count)  ?  0  : fa_fields[id].size / 8;
 }
 
 

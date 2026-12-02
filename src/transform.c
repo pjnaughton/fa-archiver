@@ -104,7 +104,7 @@ static unsigned int fa_offset;     // Current sample count into current block
 static unsigned int d_offset;      // Current decimated sample count
 
 
-static inline error__t fa_block(unsigned int masked_id, input_row_t **out_row)
+static inline error__t fa_block(unsigned int masked_id, uint8_t **out_row)
 {
     size_t offset = 0;
     error__t error = fa_data_offset(header, fa_offset, masked_id, &offset);
@@ -183,13 +183,9 @@ static void initialise_io_buffer(void)
 /* To make reading of individual BPMs more efficient (the usual usage) we
  * transpose frames into individual BPMs  */
 
-static void copy_field(uint8_t *out, uint8_t in[], size_t size)
-{
-    memcpy(out, in, size);
-}
 /* Transpose a block of lines into input block */
 error__t transpose_batch(
-    const input_row_t *line_batch[], input_block_t *output,
+    const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t num_cols, size_t column_offset)
 {
     size_t field_offset = column_offset;
@@ -199,9 +195,8 @@ error__t transpose_batch(
         size_t field_size = 0;
         error = TEST_OK(field_size = get_field_size(field_id));
         for (unsigned int j = 0; !error  &&  j < batch_size; j++)
-            copy_field(
-                output[field_offset + j], line_batch[j][field_id], field_size);
-            // output[(size_t)i * num_cols + offset + j] = line_batch[j][i];
+            memcpy(&output[field_offset + j],
+                &line_batch[j][field_id], field_size);
         field_offset += field_size * num_cols;
     }
 
@@ -211,7 +206,7 @@ error__t transpose_batch(
 
 /* Inserts a single input block of FA sniffer frames to the major block.
  * Each BPM is written to its own output block. */
-static error__t insert_transposed_block(const input_block_t *input_block)
+static error__t insert_transposed_block(const uint8_t *input_block)
 {
     /* For the moment forget about being too clever about the impact of
      * transposing data on the cache.  We copy one column at a time. */
@@ -222,13 +217,12 @@ static error__t insert_transposed_block(const input_block_t *input_block)
     for (unsigned int id = 0; !error  &&  id < total_masked_fields(); id ++)
     {
         ssize_t offset = get_field_offset((int) id) * input_line_count;
-        input_row_t out_row;
-        input_row_t *p_out_row = &out_row;
+        uint8_t *out_row = NULL;
         error =
             TEST_OK(offset >= 0)  ?:
-            TEST_OK(fa_block(id, &p_out_row));
+            fa_block(id, &out_row);
         if (!error)
-        memcpy(p_out_row, input_block + offset,
+            memcpy(out_row, input_block + offset,
                 get_field_size(unmask_id(id)) * input_line_count);
     }
 
@@ -344,16 +338,12 @@ static void compute_result(
 /* Converts a column of event codes into an aggregated event code.  For the
  * moment all we do is accumulate into the mean. */
 static void decimate_events(
-    const input_block_t *input, struct decimated_data *output,
+    const uint8_t *input, struct decimated_data *output,
     struct fa_accum *double_accum, unsigned int N_log2, size_t field_size)
 {
     memset(output, 0, sizeof(*output));
-    size_t offset = 0;
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
-    {
-        output->mean |= *input[offset];
-        offset += field_size;
-    }
+        output->mean |= input[i * field_size];
 
     /* Duplicate result to other fields for now to avoid confusion. */
     output->min = output->mean;
@@ -386,18 +376,14 @@ static struct fa_accum *double_accumulators;
 /* Converts a row of N FA entries into a single entry by computing the mean,
  * min, max and standard deviation of the row. */
 static void decimate_segment(
-    const input_block_t *input, struct decimated_data *output,
+    const uint8_t *input, struct decimated_data *output,
     struct fa_accum *double_accum, unsigned int N_log2, size_t field_size)
 {
     struct fa_accum accum;
     initialise_accum(&accum);
 
-    size_t offset = 0;
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
-    {
-        accum_field(&accum, input[offset]);
-        offset += field_size;
-    }
+        accum_field(&accum, input + i * field_size);
     compute_result(&accum, N_log2, output);
 
     accum_accum(double_accum, &accum);
@@ -405,7 +391,7 @@ static void decimate_segment(
 
 
 static void decimate_row(
-    unsigned int id, const input_block_t *input, size_t field_size,
+    unsigned int id, const uint8_t *input, size_t field_size,
     struct decimated_data *output, struct fa_accum *double_accums)
 {
     for (unsigned int i = 0; i < input_decimation_count; i ++)
@@ -422,7 +408,7 @@ static void decimate_row(
 }
 
 
-static error__t decimate_block(const input_block_t *input_block)
+static error__t decimate_block(const uint8_t *input_block)
 {
     error__t error = ERROR_OK;
     for (unsigned int id = 0; !error  &&  id < total_masked_fields(); id ++)
@@ -430,15 +416,12 @@ static error__t decimate_block(const input_block_t *input_block)
         unsigned int field_id = unmask_id(id);
         ssize_t row_offset =
             get_field_offset((int) id) * input_line_count;
-        struct decimated_data out_row = {};
-        struct decimated_data *p_out_row = &out_row;
+        struct decimated_data *out_row = NULL;
         error = TEST_OK(row_offset > 0)  ?:
-            TEST_OK(d_block(id, &p_out_row));
+            d_block(id, &out_row);
         if (!error)
-            decimate_row(
-                field_id, input_block + row_offset,
-                get_field_size(field_id),
-                p_out_row, &double_accumulators[id]);
+            decimate_row(field_id, input_block + row_offset,
+                get_field_size(field_id), out_row, &double_accumulators[id]);
     }
     return error;
 }
@@ -526,14 +509,15 @@ static unsigned int timestamp_index = 0;
 
 
 /* Adds a minor block to the timestamp array. */
-static void index_minor_block(const input_block_t *block, uint64_t timestamp)
+static void index_minor_block(const uint8_t *block, uint64_t timestamp)
 {
     if (timestamp_index == 0)
     {
         first_timestamp = timestamp;
         /* For the very first index record the first id 0 field. */
-        data_index[header->current_major_block].id_zero =
-            (uint32_t) (*block)[0];
+        uint32_t id_zero;
+        memcpy(&id_zero, block, sizeof(id_zero));
+        data_index[header->current_major_block].id_zero = id_zero;
     }
 
     timestamp_array[timestamp_index] = (int) (timestamp - first_timestamp);
@@ -825,7 +809,7 @@ const struct decimated_data *get_dd_area(void)
  * generating decimations as appropriate.  Schedules write to disk as
  * appropriate when buffer is full enough. */
 
-void process_block(const void *input_block, uint64_t timestamp)
+void process_block(const uint8_t *input_block, uint64_t timestamp)
 {
     error__t error = ERROR_OK;
     if (input_block)
@@ -834,6 +818,7 @@ void process_block(const void *input_block, uint64_t timestamp)
         error =
             insert_transposed_block(input_block)  ?:
             decimate_block(input_block);
+        dump_binary(stdout, input_block, 100000);
         if (!error)
         {
             bool must_write = advance_block();
@@ -854,7 +839,7 @@ void process_block(const void *input_block, uint64_t timestamp)
         }
     }
 
-    if (error || !input_block)
+    if (error_report(error) || !input_block)
     {
         /* If we see a gap in the block or encounteran error then discard all
          * the work we've done so far. */

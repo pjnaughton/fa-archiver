@@ -196,29 +196,27 @@ static unsigned int curr_idx = 0;
 
 
 static void decode_block(
-    struct tpacket_block_desc *block, input_block_t *input_block,
-    uint64_t *timestamp, unsigned int lines_wanted, unsigned int *lines_read)
+    struct tpacket_block_desc *block, uint8_t *input_block,
+    unsigned int lines_wanted, unsigned int *lines_read)
 {
     struct tpacket3_hdr *pkt_hdr = curr_idx ?
             curr_packet :
             (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
 
-    const input_row_t *batch[BATCH];
+    const uint8_t *batch[BATCH];
     unsigned int batch_idx = 0;
 
     while(!interrupted &&
         *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
     {
-        struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
+        struct iphdr *ip_hdr = (void *)((uint8_t *)pkt_hdr + pkt_hdr->tp_net);
         struct udphdr *udp_packet =
-            (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
+            (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl * 4);
         if (!error_report(TEST_OK_(
             ntohs(udp_packet->len) - sizeof(*udp_packet) == get_input_line_size(),
             "Malformed Packet")))
         {
-            const input_row_t *packet_payload =
-                (void *)(udp_packet + 1);
-            batch[batch_idx++] = packet_payload;
+            batch[batch_idx++] = (const uint8_t *)(udp_packet + 1);
             *lines_read += 1;
             if (batch_idx == BATCH)
             {
@@ -264,7 +262,7 @@ static unsigned int curr_block = 0;
 static volatile bool reader_active;
 
 static error__t eth_sniffer_read(
-    input_block_t *input_block, size_t input_block_size, uint64_t *timestamp)
+    uint8_t *input_block, size_t input_block_size, uint64_t *timestamp)
 {
     error_report(analyse_stats());
 
@@ -281,8 +279,7 @@ static error__t eth_sniffer_read(
         if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
             TP_STATUS_USER)
         {
-            decode_block(
-                bd, input_block, timestamp, lines_wanted, &lines_read);
+            decode_block(bd, input_block, lines_wanted, &lines_read);
             *timestamp = get_timestamp();
             // Must have read all lines inside of input read block. hand the
             // block back to the kernel for writing, move onto reading the next.
