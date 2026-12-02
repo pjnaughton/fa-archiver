@@ -32,8 +32,8 @@
 /* First stage of disk writer initialisation: opens the archive file and loads
  * the header into memory.  Can be called before initialising buffers. */
 error__t initialise_disk_writer(
-    const char *out_file, const char *config_file,
-    uint32_t *input_block_size, unsigned int events_fa_id);
+    const char *out_file, uint32_t *input_block_size,
+    unsigned int events_fa_id);
 /* Starts writing files to disk.  Must be called after initialising the buffer
  * layer. */
 error__t start_disk_writer(struct buffer *buffer);
