@@ -41,7 +41,7 @@ struct fa_entry {
 
 /* Total number of fields found in the configuration file */
 static unsigned int field_count;
-/* Contains the size of each field in the configuration file */
+/* Contains the size and id of each field in the configuration file */
 static struct fa_field *fa_fields;
 /* Contains the bit offset of each field in the configuration file */
 static unsigned int *fa_field_offset_list;
