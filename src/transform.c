@@ -114,29 +114,27 @@ static unsigned int d_offset;      // Current decimated sample count
 /* Two helper routines for converting sample number (within a major block) and
  * bpm id (as an index into the archive mask) into offsets into a major block
  * for both FA and D data. */
-static size_t fa_data_offset(unsigned int sample, unsigned int id)
+static inline size_t fa_data_offset(unsigned int sample, unsigned int id)
 {
-    size_t line_offset = fa_offset_list[id] * header->major_sample_count;
-    size_t sample_offset = (size_t) sample * fa_field_list[unmask_id(id)].size / 8;
-    return line_offset + sample_offset;
+    return fa_offset_list[id] * sample;
 }
 
 
 static size_t d_data_offset(unsigned int sample, unsigned int id)
 {
+    size_t lines_per_major =
+        header->major_sample_count / header->archive_mask_count;
     size_t d_area_offset =
-        header->major_sample_count * masked_line_size(fa_field_list,
+        lines_per_major * masked_line_size(fa_field_list,
             fa_offset_list, header->archive_mask_count);
-    size_t line_offset = (size_t) fa_offset_list[id] * header->d_sample_count;
     return
-        d_area_offset + (sizeof(struct decimated_data) * (line_offset + sample));
+        d_area_offset + (sizeof(struct decimated_data) * (sample + id));
 }
 
 static inline uint8_t *fa_block(unsigned int masked_id)
 {
     return buffers[current_buffer] + fa_data_offset(fa_offset, masked_id);
 }
-
 
 static inline struct decimated_data *d_block(unsigned int masked_id)
 {
