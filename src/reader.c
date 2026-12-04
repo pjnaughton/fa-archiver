@@ -75,7 +75,7 @@ static unsigned int fa_entry_count;         // Read from header at startup
 
 struct iter_mask {
     unsigned int count;
-    uint16_t index[MAX_FA_ENTRY_COUNT];
+    uint16_t index[MAX_FA_FIELD_COUNT];
 };
 
 
@@ -814,7 +814,7 @@ void initialise_reader(const char *archive)
     const struct disk_header *header = get_header();
 
     archive_filename = archive;
-    fa_entry_count = header->fa_entry_count;
+    fa_entry_count = header->fa_field_count;
 
     /* Initialise dynamic part of reader structures. */
     fa_reader.samples_per_fa_block  = header->major_sample_count;

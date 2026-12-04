@@ -43,7 +43,7 @@
 #include "common.h"
 #include "error.h"
 
-#include "indexer.h"
+#include "packet_config.h"
 #include "buffer.h"
 #include "sniffer.h"
 #include "transform.h"
@@ -65,6 +65,7 @@
 
 static uint16_t network_port;
 static int network_socket;
+static size_t input_line_size;
 
 static uint8_t
     payload_buffer[MESSAGE_COUNT][MAX_MESSAGE_SIZE];
@@ -99,7 +100,10 @@ static unsigned int decode_messages(
     unsigned int valid = 0;
 
     for (int i = 0; i < num_msg; i ++)
-        batch[valid++] = payload_buffer[i];
+    {
+        if (!error_report(TEST_IO_(valid += message[i].msg_len , "Malformed Packet")))
+            batch[valid++] = payload_buffer[i];
+    }
     if (valid > 0)
         error_report(transpose_batch(
             batch, block, valid, num_cols, column_offset));
@@ -132,7 +136,7 @@ static error__t read_network_block(
     uint8_t *block, size_t block_size, uint64_t *timestamp)
 {
     const unsigned int num_lines =
-        (unsigned int) (block_size / get_input_line_size());
+        (unsigned int) (block_size / input_line_size);
     unsigned int lines_done = 0;
     error__t error = ERROR_OK;
 
@@ -190,8 +194,9 @@ static const struct sniffer_context network_sniffer = {
 
 
 error__t initialise_network(
-    int port, const struct sniffer_context **context)
+    int port, size_t input_line_size_, const struct sniffer_context **context)
 {
+    input_line_size = input_line_size_;
     network_port = (uint16_t) port;
     interrupted = false;
 

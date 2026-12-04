@@ -48,7 +48,7 @@
 #include "error.h"
 #include "buffered_file.h"
 
-#include "indexer.h"
+#include "packet_config.h"
 #include "mask.h"
 
 #include "disk.h"
@@ -84,6 +84,7 @@ static uint32_t uint_log2(uint32_t value)
 error__t initialise_header(
     struct disk_header *header,
     struct filter_mask *archive_mask,
+    struct fa_field *fa_field_list,
     uint64_t file_size,
     uint32_t input_block_size,
     uint32_t major_sample_count,
@@ -92,7 +93,8 @@ error__t initialise_header(
     double sample_frequency,
     double timestamp_iir,
     uint32_t fa_field_count,
-    size_t fa_archived_line_size)
+    unsigned int fa_archived_line_size,
+    const char *packet_format)
 {
     uint32_t archive_mask_count = count_mask_bits(archive_mask, fa_field_count);
 
@@ -104,11 +106,17 @@ error__t initialise_header(
     /* Capture parameters. */
     copy_mask(&header->archive_mask, archive_mask);
     header->archive_mask_count = archive_mask_count;
+    header->archive_line_size = fa_archived_line_size;
     header->first_decimation_log2 = uint_log2(first_decimation);
     header->second_decimation_log2 = uint_log2(second_decimation);
     header->input_block_size = input_block_size;
-    header->fa_entry_count = fa_field_count;
+    header->input_line_size = (uint32_t)
+        get_input_line_size(fa_field_list, fa_field_count);
+    header->fa_field_count = fa_field_count;
     header->timestamp_iir = timestamp_iir;
+
+    /* Packet parameters */
+    memcpy(header->packet_string, packet_format, strlen(packet_format));
 
     /* Compute the fixed size parameters describing the data layout. */
     header->major_sample_count = major_sample_count;
@@ -195,20 +203,25 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 {
     COMPILE_ASSERT(sizeof(struct disk_header) <= DISK_HEADER_SIZE);
 
-    size_t fa_line_size = get_input_line_size();
+    // Packet string length is variable so assert it is not too long as causes
+    // a undescriptive error;
+    ASSERT_OK(sizeof(struct disk_header) + strlen(header->packet_string)
+              <= DISK_HEADER_SIZE);
+
+    size_t fa_line_size = header->input_line_size;
     uint32_t input_sample_count =
         (uint32_t) (header->input_block_size / fa_line_size);
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
-    unsigned int archive_mask_count;
+
+    unsigned int archive_mask_count =
+        count_mask_bits(&header->archive_mask, header->fa_field_count);
     return
         /* Basic header validation. */
         validate_version(header)  ?:
 
-        TEST_OK_(header->fa_entry_count <= MAX_FA_ENTRY_COUNT,
-            "FA entry count %"PRIu32" too large", header->fa_entry_count)  ?:
-        DO(archive_mask_count =
-            count_mask_bits(&header->archive_mask, header->fa_entry_count))  ?:
+        TEST_OK_(header->fa_field_count <= MAX_FA_FIELD_COUNT,
+            "FA entry count %"PRIu32" too large", header->fa_field_count)  ?:
 
         /* Data capture parameter validation. */
         TEST_OK_(
@@ -219,8 +232,8 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
         TEST_OK_(header->total_data_size <= file_size,
             "Data size in header larger than file size: %"PRIu64" > %"PRIu64,
             header->total_data_size, file_size)  ?:
-        test_power_of_2(header->fa_entry_count, "FA entry count")  ?:
-        TEST_OK_(header->fa_entry_count <= MAX_FA_ENTRY_COUNT,
+        test_power_of_2(header->fa_field_count, "FA entry count")  ?:
+        TEST_OK_(header->fa_field_count <= MAX_FA_FIELD_COUNT,
             "FA entry count too large")  ?:
 
         /* Data parameter validation. */
@@ -237,12 +250,12 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->dd_sample_count, second_decimation,
                 header->d_sample_count)  ?:
         TEST_OK_(
-                header->major_sample_count * (size_t) get_field_offset(-1) +
+                header->major_sample_count * header->archive_line_size +
             (size_t) header->archive_mask_count * header->d_sample_count * sizeof(struct decimated_data) ==
             header->major_block_size,
             "Invalid major block size: "
-             "%u * %ld + %u *%u * %ld) != %u",
-                header->major_sample_count, get_field_offset(-1),
+             "%u * %u + %u *%u * %ld) != %u",
+                header->major_sample_count, header->archive_line_size,
                 header->archive_mask_count,
                 header->d_sample_count, sizeof(struct decimated_data),
                 header->major_block_size)  ?:
@@ -279,7 +292,7 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 
         /* Check data areas. */
         TEST_OK_(header->index_data_start >= DISK_HEADER_SIZE,
-            "Unexpected index data start: %"PRIu64" < %d",
+            "Unexpected index data start: %"PRIu64" < %lu",
             header->index_data_start, DISK_HEADER_SIZE)  ?:
         TEST_OK_(
             header->dd_data_start >=
@@ -320,8 +333,8 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
         TEST_OK_(header->major_block_count > 1, "Data file too small")  ?:
         TEST_OK_(
             header->input_block_size % fa_line_size == 0,
-            "Input block size doesn't match frame size: %"PRIu32", %d",
-                header->input_block_size, fa_line_size == 0)  ?:
+            "Input block size doesn't match frame size: %"PRIu32", %zu",
+                header->input_block_size, fa_line_size)  ?:
         TEST_OK_(
             header->major_sample_count % input_sample_count == 0,
             "Input and major block sizes don't match: %"PRIu32", %d",
@@ -338,12 +351,15 @@ void print_header(FILE *out, struct disk_header *header)
     char mask_string[RAW_MASK_BYTES+1];
     char format_string[256];
     if (error_discard(validate_version(header)))
+    {
         fprintf(out,
-            "WARNING: Header validation failed, data below will be invalid\n");
+            "WARNING: Header validation failed\n");
+        return;
+    }
 
-    format_raw_mask(&header->archive_mask, header->fa_entry_count, mask_string);
+    format_raw_mask(&header->archive_mask, header->fa_field_count, mask_string);
     if (!format_readable_mask(
-            &header->archive_mask, header->fa_entry_count,
+            &header->archive_mask, header->fa_field_count,
             format_string, sizeof(format_string)))
         sprintf(format_string, "...");
     double sample_frequency =
@@ -357,7 +373,7 @@ void print_header(FILE *out, struct disk_header *header)
         "FA sniffer archive: %.7s, v%d.\n"
         "Archiving: %s\n    BPMS: %s\n"
         "Decimation %"PRIu32", %"PRIu32" => %"PRIu32", recording %u BPMs\n"
-        "Input block size = %"PRIu32" bytes, %zu frames, "
+        "Input block size = %"PRIu32" bytes, %u frames, "
             "%"PRIu32" samples per frame\n"
         "Major block size = %"PRIu32" bytes, %"PRIu32" samples\n"
         "Total size = %"PRIu32" major blocks = %"PRIu64" samples"
@@ -373,8 +389,8 @@ void print_header(FILE *out, struct disk_header *header)
         first_decimation, second_decimation,
             first_decimation * second_decimation, header->archive_mask_count,
         header->input_block_size,
-            header->input_block_size / get_input_line_size(),
-            header->fa_entry_count,
+            header->input_block_size / header->input_line_size,
+            header->fa_field_count,
         header->major_block_size, header->major_sample_count,
         header->major_block_count, total_sample_count, header->total_data_size,
         (int) seconds / 3600, ((int) seconds / 60) % 60, fmod(seconds, 60),
@@ -410,29 +426,3 @@ error__t get_filesize(int disk_fd, uint64_t *file_size)
 }
 
 
-/* Two helper routines for converting sample number (within a major block) and
- * bpm id (as an index into the archive mask) into offsets into a major block
- * for both FA and D data. */
-error__t _pure fa_data_offset(
-    struct disk_header *header, unsigned int sample,
-    unsigned int id, size_t *result)
-{
-    ssize_t field_offset;
-    error__t error = TEST_OK(field_offset = get_field_offset((int) id));
-    *result = (size_t) field_offset * header->major_sample_count +
-           sample * get_field_size(unmask_id(id));
-    return error;
-}
-
-
-error__t _pure d_data_offset(
-    struct disk_header *header, unsigned int sample,
-    unsigned int id, size_t *result)
-{
-    ssize_t field_offset;
-    error__t error = TEST_OK(field_offset = get_field_offset((int) id));
-    *result =
-        header->major_sample_count * (size_t)get_field_offset(-1) +
-        sizeof(struct decimated_data) * ((size_t) field_offset * header->d_sample_count + sample);
-    return error;
-}

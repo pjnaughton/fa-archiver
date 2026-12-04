@@ -38,4 +38,4 @@
 
 /* Sniffer interface for gigabit ethernet. */
 error__t initialise_network(
-    int port, const struct sniffer_context **context);
+    int port, size_t input_line_size_, const struct sniffer_context **context);

@@ -33,8 +33,8 @@ struct decimated_data {
 
 #define DECIMATED_DATA_SIZE sizeof(struct decimated_data)
 
-/* A single page is allocated to the disk header. */
-#define DISK_HEADER_SIZE    4096
+/* A disk header must be page_alligned. */
+#define DISK_HEADER_SIZE   (size_t)(4 * 4096)
 
 
 /* Description of file store layout.
@@ -104,8 +104,9 @@ struct disk_header {
     uint32_t first_decimation_log2;  // Decimation factors, stored as shifts
     uint32_t second_decimation_log2;
     uint32_t input_block_size;  // Controls read size from sniffer device
-    uint32_t fa_entry_count;    // Number of FA samples in a single frame
-
+    uint32_t input_line_size;
+    uint32_t archive_line_size;
+    uint32_t fa_field_count;    // Number of FA samples in a single frame
     /* Description of high level data structure.  The data offsets are a
      * multiple of page size and the data sizes are rounded up to a multiple
      * of page size to facilitate data transfer. */
@@ -131,6 +132,8 @@ struct disk_header {
 
     uint32_t current_major_block;   // This block is being written
     uint32_t last_duration;     // Time for last major block in microseconds
+
+    char packet_string[];
 };
 
 
@@ -149,15 +152,6 @@ struct data_index {
 
 #define DISK_SIGNATURE      "FASNIFF"
 #define DISK_VERSION        5
-
-
-error__t _pure fa_data_offset(
-    struct disk_header *header, unsigned int sample,
-    unsigned int id, size_t *result);
-
-error__t _pure d_data_offset(
-    struct disk_header *header, unsigned int sample,
-    unsigned int id, size_t *result);
 
 /* Prepare a fresh disk header with the specified parameters:
  *
@@ -182,7 +176,8 @@ error__t _pure d_data_offset(
 error__t initialise_header(
     struct disk_header *header,
     struct filter_mask *archive_mask,
-    uint64_t disk_size,
+    struct fa_field *fa_field_list,
+    uint64_t file_size,
     uint32_t input_block_size,
     uint32_t major_sample_count,
     uint32_t first_decimation,
@@ -190,7 +185,8 @@ error__t initialise_header(
     double sample_frequency,
     double timestamp_iir,
     uint32_t fa_field_count,
-    size_t fa_field_total_size);
+    unsigned int fa_archived_line_size,
+    const char *packet_format);
 /* Reads the file size of the given file. */
 error__t get_filesize(int disk_fd, uint64_t *file_size);
 /* Checks the given header for consistency. */

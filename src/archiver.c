@@ -49,7 +49,7 @@
 #include "parse.h"
 #include "buffered_file.h"
 
-#include "indexer.h"
+#include "packet_config.h"
 #include "buffer.h"
 #include "sniffer.h"
 #include "mask.h"
@@ -80,8 +80,6 @@
  * syslog. */
 static bool daemon_mode = false;
 static char *argv0;
-/* Name of FA sniffer device. */
-static const char *fa_sniffer_device = "/dev/fa_sniffer0";
 /* Name of archive store, must be specified. */
 static char *output_filename;
 /* If set, the PID is written to this file, and the archiver can then be
@@ -98,14 +96,11 @@ static int server_socket = 8888;
 static int network_port = 2048;
 /* Decimation configuration file. */
 static const char *decimation_config = NULL;
-/* File from which to load list of FA ids. */
-static const char *fa_config_list = NULL;
 /* Network interface */
 static const char *network_interface = "lo";
 /* Selects data source. */
 static enum sniffer_source {
     SNIFFER_UNSET,          // Default unset value
-    SNIFFER_REPLAY,         // Replay sniffer data from file
     SNIFFER_DEBUG,        // Sniff from a UDP socket
     SNIFFER_ETHERNET,       // Zero-copy ethernet sniffer
     SNIFFER_NONE,           // No data source
@@ -127,7 +122,7 @@ static unsigned int events_fa_id = (unsigned int) -1;
 static void usage(void)
 {
     printf(
-"Usage: %s [options] <layout-config-file> <archive-file>\n"
+"Usage: %s [options] <archive-file>\n"
 "Captures continuous FA streaming data to the specified <archive-file>.\n"
 "\n"
 "Options:\n"
@@ -184,9 +179,6 @@ static error__t process_options(int *argc, char ***argv)
             case 'X':   extra_commands = true;                         break;
             case 'R':   reuseaddr = true;                              break;
             case 'B':   server_bind_address = optarg;                  break;
-            case 'F':
-                fa_sniffer_device = optarg;
-                error = set_sniffer_source(SNIFFER_REPLAY);            break;
             case 'N':   error = set_sniffer_source(SNIFFER_NONE);      break;
             case 'U':   error = set_sniffer_source(SNIFFER_DEBUG);   break;
             case 'E':   error = set_sniffer_source(SNIFFER_ETHERNET);  break;
@@ -223,10 +215,9 @@ static error__t process_args(int argc, char **argv)
 {
     error__t error =
         process_options(&argc, &argv)  ?:
-        TEST_OK_(argc == 2, "Try `%s -h` for usage", argv0);
+        TEST_OK_(argc == 1, "Try `%s -h` for usage", argv0);
 
-    fa_config_list = argv[0];
-    output_filename = argv[1];
+    output_filename = argv[0];
     verbose_logging(verbose);
     return error;
 }
@@ -289,24 +280,22 @@ static error__t initialise_signals(void)
 }
 
 
-static error__t initialise_sniffer(struct buffer *fa_block_buffer)
+static error__t initialise_sniffer(
+    struct buffer *fa_block_buffer, size_t input_line_size)
 {
     const struct sniffer_context *sniffer_context = NULL;
     error__t error = ERROR_OK;
     switch (sniffer_source)
     {
         case SNIFFER_UNSET:
-        case SNIFFER_REPLAY:
-            error = initialise_replay(
-                fa_sniffer_device, &sniffer_context);
             break;
         case SNIFFER_DEBUG:
             error = initialise_network(
-                network_port, &sniffer_context);
+                network_port, input_line_size, &sniffer_context);
             break;
         case SNIFFER_ETHERNET:
             error = initialise_ethernet(
-                network_interface, &sniffer_context);
+                network_interface, input_line_size, &sniffer_context);
             break;
         case SNIFFER_NONE:
             error = initialise_empty_sniffer(&sniffer_context);
@@ -386,21 +375,25 @@ int main(int argc, char **argv)
     uint32_t input_block_size;
     struct buffer *fa_block_buffer;
     struct buffer *decimated_buffer = NULL;
+    struct fa_field *fa_fields = NULL;
+    unsigned int fa_field_count = 0;
+    size_t input_line_size = 0;
     pthread_t exit_thread;
+
     error__t error =
         process_args(argc, argv)  ?:
-        initialise_field_list(fa_config_list)  ?:
         initialise_disk_writer(
-            output_filename, &input_block_size, events_fa_id)  ?:
+            output_filename, &input_block_size, events_fa_id, &fa_fields, &fa_field_count)  ?:
         create_buffer(&fa_block_buffer, input_block_size, buffer_blocks)  ?:
         TEST_OK_(
-            events_fa_id == (unsigned int) -1 || events_fa_id < get_field_count(),
+            events_fa_id == (unsigned int) -1 || events_fa_id < fa_field_count,
             "Event id out of range")  ?:
         IF(decimation_config,
             initialise_decimation(
                 decimation_config, fa_block_buffer, &decimated_buffer,
                 events_fa_id))  ?:
-        initialise_sniffer(fa_block_buffer) ?:
+        DO(input_line_size = get_input_line_size(fa_fields, fa_field_count))  ?:
+        initialise_sniffer(fa_block_buffer, input_line_size) ?:
         initialise_server(
             fa_block_buffer, decimated_buffer, events_fa_id, server_name,
             server_bind_address, server_socket, extra_commands, reuseaddr)  ?:

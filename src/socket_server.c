@@ -19,7 +19,7 @@
 #include "locking.h"
 #include "buffered_file.h"
 
-#include "indexer.h"
+#include "packet_config.h"
 #include "archiver.h"
 #include "mask.h"
 #include "buffer.h"
@@ -178,7 +178,7 @@ static bool write_mask(struct buffered_file *file)
 {
     const struct disk_header *header = get_header();
     char string[RAW_MASK_BYTES + 1];
-    format_raw_mask(&header->archive_mask, header->fa_entry_count, string);
+    format_raw_mask(&header->archive_mask, header->fa_field_count, string);
     return bf_write_formatted_string(file, "%s\n", string);
 }
 
@@ -404,7 +404,7 @@ static error__t process_command(
             case 'K':
                 error = TEST_OK(
                     bf_write_formatted_string(
-                        file, "%u\n", header->fa_entry_count));
+                        file, "%u\n", header->fa_field_count));
                 break;
             case 'E':
                 error = TEST_OK(

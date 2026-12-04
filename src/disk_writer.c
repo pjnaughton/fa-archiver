@@ -48,7 +48,7 @@
 #include "buffered_file.h"
 
 #include "buffer.h"
-#include "indexer.h"
+#include "packet_config.h"
 #include "mask.h"
 #include "disk.h"
 #include "transform.h"
@@ -83,8 +83,8 @@ struct decimated_data **mlock_array;
  * regions directly into memory.  Returns the configured input block size and
  * number of FA ids per capture frame. */
 error__t initialise_disk_writer(
-    const char *out_file, uint32_t *input_block_size,
-    unsigned int events_fa_id)
+    const char *out_file, uint32_t *input_block_size, unsigned int events_fa_id,
+    struct fa_field **fa_field_list, unsigned int *fa_field_count)
 {
     uint64_t disk_size;
     page_size = (size_t) sysconf(_SC_PAGESIZE);
@@ -102,22 +102,26 @@ error__t initialise_disk_writer(
             header = mmap(NULL, DISK_HEADER_SIZE,
                 PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd, 0))  ?:
         get_filesize(disk_fd, &disk_size)  ?:
-        DO(initialise_capture_mask(&header->archive_mask, get_field_count()))  ?:
-        initialise_offset_list();
         validate_header(header, disk_size);
+
 
     if (error)
         return error;
 
     *input_block_size = header->input_block_size;
+    const char *packet_string = header->packet_string;
     return
+        parse_formatted_packet(&packet_string,
+            fa_field_list, fa_field_count)  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
         TEST_IO(dd_data = mmap(NULL, (size_t) header->dd_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->dd_data_start))  ?:
-        DO(initialise_transform(header, data_index, dd_data, events_fa_id));
+        DO(initialise_transform(
+            header, data_index, dd_data, events_fa_id,
+            *fa_field_list, *fa_field_count));
 }
 
 static void close_disk(void)

@@ -28,6 +28,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
@@ -45,7 +46,7 @@
 
 #include "buffer.h"
 #include "sniffer.h"
-#include "indexer.h"
+#include "packet_config.h"
 #include "network.h"
 #include "mask.h"
 #include "disk_writer.h"
@@ -91,6 +92,9 @@ static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t page_size;    // 4096
 
 
+struct fa_field *fa_field_list;
+unsigned int fa_field_count;
+size_t *fa_offset_list;
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -104,32 +108,36 @@ static unsigned int fa_offset;     // Current sample count into current block
 static unsigned int d_offset;      // Current decimated sample count
 
 
-static inline error__t fa_block(unsigned int masked_id, uint8_t **out_row)
+/* Two helper routines for converting sample number (within a major block) and
+ * bpm id (as an index into the archive mask) into offsets into a major block
+ * for both FA and D data. */
+static size_t _pure fa_data_offset(unsigned int sample, unsigned int id)
 {
-    size_t offset = 0;
-    error__t error = fa_data_offset(header, fa_offset, masked_id, &offset);
-    if (error)
-        return error;
-    else
-    {
-        *out_row = buffers[current_buffer] + offset;
-        return ERROR_OK;
-    }
+    size_t line_offset = fa_offset_list[id] * header->major_sample_count;
+    size_t sample_offset = (size_t) sample * fa_field_list[unmask_id(id)].size / 8;
+    return line_offset + sample_offset;
 }
 
 
-static inline error__t d_block(
-    unsigned int masked_id, struct decimated_data **out_row)
+static size_t _pure d_data_offset(unsigned int sample, unsigned int id)
 {
-    size_t offset = 0;
-    error__t error = d_data_offset(header, fa_offset, masked_id, &offset);
-    if (error)
-        return error;
-    else
-    {
-        *out_row = buffers[current_buffer] + offset;
-        return ERROR_OK;
-    }
+    size_t d_area_offset =
+        header->major_sample_count * masked_line_size(fa_field_list,
+            fa_offset_list, total_masked_fields());
+    size_t line_offset = (size_t) fa_offset_list[id] * header->d_sample_count;
+    return
+        d_area_offset + (sizeof(struct decimated_data) * (line_offset + sample));
+}
+
+static inline uint8_t *fa_block(unsigned int masked_id)
+{
+    return buffers[current_buffer] + fa_data_offset(fa_offset, masked_id);
+}
+
+
+static inline struct decimated_data *d_block(unsigned int masked_id)
+{
+    return buffers[current_buffer] + d_data_offset(d_offset, masked_id);
 }
 
 
@@ -190,13 +198,14 @@ error__t transpose_batch(
 {
     size_t field_offset = column_offset;
     error__t error = ERROR_OK;
-    for (unsigned int field_id = 0; field_id < get_field_count(); field_id++)
+    for (unsigned int field_id = 0; field_id < fa_field_count; field_id++)
     {
-        size_t field_size = 0;
-        error = TEST_OK(field_size = get_field_size(field_id));
+        size_t field_size = fa_field_list[field_id].size / 8;
         for (unsigned int j = 0; !error  &&  j < batch_size; j++)
+        {
             memcpy(&output[field_offset + j],
                 &line_batch[j][field_id], field_size);
+        }
         field_offset += field_size * num_cols;
     }
 
@@ -216,14 +225,9 @@ static error__t insert_transposed_block(const uint8_t *input_block)
     error__t error = ERROR_OK;
     for (unsigned int id = 0; !error  &&  id < total_masked_fields(); id ++)
     {
-        ssize_t offset = get_field_offset((int) id) * input_line_count;
-        uint8_t *out_row = NULL;
-        error =
-            TEST_OK(offset >= 0)  ?:
-            fa_block(id, &out_row);
-        if (!error)
-            memcpy(out_row, input_block + offset,
-                get_field_size(unmask_id(id)) * input_line_count);
+        size_t offset = fa_offset_list[id] * input_line_count;
+        memcpy(fa_block(id), input_block + offset,
+            fa_field_list[unmask_id(id)].size * (size_t) input_line_count / 8);
     }
 
     return error;
@@ -414,14 +418,11 @@ static error__t decimate_block(const uint8_t *input_block)
     for (unsigned int id = 0; !error  &&  id < total_masked_fields(); id ++)
     {
         unsigned int field_id = unmask_id(id);
-        ssize_t row_offset =
-            get_field_offset((int) id) * input_line_count;
-        struct decimated_data *out_row = NULL;
-        error = TEST_OK(row_offset > 0)  ?:
-            d_block(id, &out_row);
-        if (!error)
-            decimate_row(field_id, input_block + row_offset,
-                get_field_size(field_id), out_row, &double_accumulators[id]);
+        size_t row_offset =
+            fa_field_list[id].size * (size_t) input_line_count / 8;
+        decimate_row(field_id, input_block + row_offset,
+            fa_field_list[field_id].size / 8, d_block(id),
+            &double_accumulators[id]);
     }
     return error;
 }
@@ -473,7 +474,7 @@ static unsigned int input_id_to_output(
     const struct filter_mask *mask, unsigned int input_id)
 {
     unsigned int output_id = (unsigned int) -1;
-    for (unsigned int id = 0; id < header->fa_entry_count; id ++)
+    for (unsigned int id = 0; id < header->fa_field_count; id ++)
     {
         if (test_mask_bit(mask, id))
             output_id += 1;
@@ -565,7 +566,7 @@ static void advance_index(void)
     struct data_index *ix = &data_index[header->current_major_block];
     /* Duration is "slope" calculated from fit above over an interval of
      * 2*timestamp_count. */
-    ix->duration = (uint32_t) (2 * timestamp_count * sum_xt / sum_t2);
+    ix->duration = (uint32_t) ((long) 2 * timestamp_count * sum_xt / sum_t2);
     /* Starting timestamp is computed at t=-timestamp_count-1 from centre. */
     ix->timestamp = first_timestamp +
         (uint64_t) (
@@ -818,7 +819,7 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
         error =
             insert_transposed_block(input_block)  ?:
             decimate_block(input_block);
-        dump_binary(stdout, input_block, 100000);
+        // dump_binary(stdout, input_block, 164032);
         if (!error)
         {
             bool must_write = advance_block();
@@ -852,15 +853,24 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
 
 void initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
-    struct decimated_data *dd_area_, unsigned int events_fa_id_)
+    struct decimated_data *dd_area_, unsigned int events_fa_id_,
+    struct fa_field *fa_field_list_, unsigned int fa_field_count_)
 {
     header = header_;
     data_index = data_index_;
     dd_area = dd_area_;
     events_fa_id = events_fa_id_;
 
+    fa_field_count = fa_field_count_;
+    fa_field_list  = fa_field_list_;
+    initialise_capture_mask(&header->archive_mask, fa_field_count);
+    initialise_offset_list(
+        fa_field_list, &header->archive_mask,
+        header->archive_mask_count, &fa_offset_list);
+
     input_line_count =
-         header->input_block_size / (unsigned int) get_input_line_size();
+         header->input_block_size /
+             header->input_line_size;
     input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);

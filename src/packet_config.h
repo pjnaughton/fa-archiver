@@ -1,14 +1,25 @@
-
-#define MAX_FA_ENTRY_COUNT 1024
-
 struct fa_entry;
+struct filter_mask;
 
-error__t initialise_field_list(const char *config_file);
-error__t initialise_offset_list(void);
+struct fa_field {
+    char *id;
+    unsigned int size;  // bits
+};
 
-unsigned int get_field_count(void);
-size_t get_field_size(unsigned int id);
-ssize_t get_field_offset(int masked_id);
-size_t get_input_line_size(void);
 
+error__t parse_raw_packet(const char *config_file, char **out);
+error__t parse_formatted_packet(
+    const char **packet_string, struct fa_field **out_fields,
+    unsigned int *count);
+
+error__t initialise_offset_list(
+    struct fa_field *in_fields, const struct filter_mask *mask,
+    unsigned int masked_field_count, size_t **offset_list);
+
+
+size_t get_input_line_size(struct fa_field *field_list, unsigned int field_count);
+
+size_t masked_line_size(
+    struct fa_field *field_list, size_t *offset_list,
+    unsigned int masked_field_count);
 error__t get_row_index(const char *id, const char field);

@@ -52,7 +52,7 @@ LDLIBS += -lpthread -lrt -lm
 BUILD = archiver prepare capture testnetwork
 
 COMMON_SRCS += mask.c               # BPM capture mask support
-COMMON_SRCS += indexer.c            # Configuration file reader
+COMMON_SRCS += packet_config.c      # Configuration file reader
 COMMON_SRCS += $(notdir $(wildcard $(C_UTILS)/*.c))
 
 VPATH += $(C_UTILS)

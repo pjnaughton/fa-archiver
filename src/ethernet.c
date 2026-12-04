@@ -28,7 +28,7 @@
 #include "error.h"
 
 #include "buffer.h"
-#include "indexer.h"
+#include "packet_config.h"
 #include "sniffer.h"
 #include "network.h"
 #include "transform.h"
@@ -41,6 +41,7 @@
 #define MAX_INTERFACE_LENGTH 16
 // Interface for data capture (from ifconfig)
 static char net_if[MAX_INTERFACE_LENGTH];
+static size_t input_line_size = 0;
 // Needs to be comfortably larger than a single packet
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
@@ -212,9 +213,11 @@ static void decode_block(
         struct iphdr *ip_hdr = (void *)((uint8_t *)pkt_hdr + pkt_hdr->tp_net);
         struct udphdr *udp_packet =
             (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl * 4);
+        size_t udp_payload_size = ntohs(udp_packet->len) - sizeof(*udp_packet);
         if (!error_report(TEST_OK_(
-            ntohs(udp_packet->len) - sizeof(*udp_packet) == get_input_line_size(),
-            "Malformed Packet")))
+            udp_payload_size == input_line_size,
+            "Malformed Packet. Expected length %zu bytes received %zu)",
+            input_line_size, udp_payload_size)))
         {
             batch[batch_idx++] = (const uint8_t *)(udp_packet + 1);
             *lines_read += 1;
@@ -267,7 +270,7 @@ static error__t eth_sniffer_read(
     error_report(analyse_stats());
 
     unsigned int lines_wanted =
-        (unsigned int) (input_block_size / get_input_line_size());
+        (unsigned int) (input_block_size / input_line_size);
 
     error__t error = ERROR_OK;
     reader_active = true;
@@ -334,8 +337,10 @@ static struct sniffer_context eth_sniffer = {
 };
 
 error__t initialise_ethernet(
-    const char *interface, const struct sniffer_context **context)
+    const char *interface, size_t input_line_size_,
+    const struct sniffer_context **context)
 {
+    input_line_size = input_line_size_;
     return
         TEST_OK_(strlen(interface) < MAX_INTERFACE_LENGTH,
             "Network interface name is too long")  ?:

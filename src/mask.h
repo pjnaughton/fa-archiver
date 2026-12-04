@@ -30,13 +30,13 @@
 /* Bit mask of BPM ids, array of bits. */
 
 
-// Duct tape!!!
-#define MAX_FA_ENTRY_COUNT 1024
+// I dont want this here. either in disk or packet_config
+#define MAX_FA_FIELD_COUNT 2048
 
 
 struct filter_mask
 {
-    uint8_t mask[MAX_FA_ENTRY_COUNT/8];
+    uint8_t mask[MAX_FA_FIELD_COUNT/8];
 };
 
 static inline void copy_mask(
@@ -61,7 +61,7 @@ unsigned int __attribute_pure__ count_mask_bits(
     const struct filter_mask *mask, unsigned int fa_entry_count);
 
 
-#define RAW_MASK_BYTES  (MAX_FA_ENTRY_COUNT / 4 + 2)
+#define RAW_MASK_BYTES  (MAX_FA_FIELD_COUNT / 4 + 2)
 
 /* Formats string represetation of mask into buffer, which must be at least
  * RAW_MASK_BYTES bytes long.  Returns number of characters written. */

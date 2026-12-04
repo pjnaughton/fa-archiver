@@ -47,7 +47,7 @@
 #include "buffer.h"
 #include "socket_server.h"
 #include "reader.h"
-#include "indexer.h"
+#include "packet_config.h"
 #include "disk.h"
 #include "transform.h"
 #include "decimate.h"
@@ -265,7 +265,7 @@ static error__t send_subscription(
 error__t process_subscribe(
     struct buffered_file *file, char *client_name, const char *buf)
 {
-    unsigned int fa_entry_count = get_header()->fa_entry_count;
+    unsigned int fa_entry_count = get_header()->fa_field_count;
 
     /* Parse the incoming request. */
     struct subscribe_parse parse;

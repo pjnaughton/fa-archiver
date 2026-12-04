@@ -66,11 +66,10 @@ error__t transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t num_cols, size_t column_offset);
 
-
 void initialise_transform(
-    struct disk_header *header, struct data_index *data_index,
-    struct decimated_data *dd_area, unsigned int events_fa_id);
-
+    struct disk_header *header_, struct data_index *data_index_,
+    struct decimated_data *dd_area_, unsigned int events_fa_id_,
+    struct fa_field *fa_field_list_, unsigned int fa_field_count_);
 // !!!!!!
 // Not right.  Returns DD data area.
 const struct decimated_data *_const get_dd_area(void);

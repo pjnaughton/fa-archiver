@@ -16,15 +16,11 @@
 
 #include "mask.h"
 
-#include "indexer.h"
+#include "packet_config.h"
+
 
 #define MAX_INSTANCE_NAME_LENGTH 64
 #define MAX_FIELD_NAME_LENGTH 32
-
-struct fa_field {
-    char *id;
-    size_t size;  // bits
-};
 
 
 #define MAX_ENTRY_COUNT 16
@@ -34,17 +30,9 @@ struct fa_field {
 struct fa_entry {
     char *name;
     struct fa_field *fields;
-    size_t field_count;
-    size_t repeat_start;
+    unsigned int field_count;
+    unsigned int repeat_start;
 };
-
-
-/* Total number of fields found in the configuration file */
-static unsigned int field_count;
-/* Contains the size and id of each field in the configuration file */
-static struct fa_field *fa_fields;
-/* Contains the bit offset of each field in the configuration file */
-static unsigned int *fa_field_offset_list;
 
 static unsigned int entry_count = 0;
 static struct fa_entry *fa_entries;
@@ -61,8 +49,8 @@ static error__t parse_iterations(
     void *context, const char **line, struct indent_parser *next_parser)
 {
     struct fa_entry *entry = context;
-    size_t start = entry->repeat_start;
-    size_t length_to_repeat = entry->field_count - start;
+    unsigned int start = entry->repeat_start;
+    unsigned int length_to_repeat = entry->field_count - start;
     unsigned int iterations;
     error__t error =
         parse_uint(line, &iterations)  ?:
@@ -86,7 +74,7 @@ static error__t parse_field_size(
     void *context, const char **line, struct indent_parser *next_parser)
 {
     struct fa_field *field = context;
-    return parse_uint64(line, &field->size);
+    return parse_uint(line, &field->size);
 }
 
 
@@ -174,41 +162,37 @@ static error__t parse_entry(
 /* Packet Section */
 
 
-static error__t append_field(
-    const char *name, const struct fa_field *generic)
-{
-    struct fa_field *new_list;
-    error__t error = TEST_OK_(new_list = realloc(
-        fa_fields, (field_count + 1) * sizeof(struct fa_field)),
-        "Unable to grow field list");
-    if (error)
-        return error;
-    fa_fields = new_list;
+#define MAX_PACKET_STRING_LENGTH (size_t) (16 * 1024)
 
-    char *id;
-    error = TEST_OK_(
-        asprintf(&id, "%s-%s", name, generic->id) >= 0,
-        "Unable to allocate field id");
-    if (!error)
-        fa_fields[field_count++] = (struct fa_field) {
-            .id = id,
-            .size = generic->size,
-        };
-    return error;
-}
+// The packet will have the following description:
+// id1-[field1_id-field1_size, field2_id-field2_size] id2-[.....]
+char formatted_packet[MAX_PACKET_STRING_LENGTH];
+char *pFormatted_packet = formatted_packet;
+size_t remaining_size = MAX_PACKET_STRING_LENGTH;
 
 
-// Flattern the entry ito its subsequent fields
+// Flattern the entry into its subsequent fields
 static error__t parse_subpacket(
     void *context, const char **line, struct indent_parser *next_parser)
 {
     const struct fa_entry *entry = context;
     char instance_name[MAX_INSTANCE_NAME_LENGTH];
     error__t error = parse_alphanum_name(
-        line, instance_name, sizeof(instance_name));
+        line, instance_name, sizeof(instance_name))  ?:
+        format_string(
+            &pFormatted_packet, &remaining_size, "%s-[", instance_name);
+
 
     for (size_t i = 0; !error  &&  i < entry->field_count; i++)
-        error = append_field(instance_name, &entry->fields[i]);
+    {
+        struct fa_field field = entry->fields[i];
+        error = format_string(&pFormatted_packet, &remaining_size,
+            "%s-%u,", field.id, field.size);
+    }
+
+    if (!error)
+        error = format_string(&pFormatted_packet, &remaining_size, "] ");
+
     return error;
 }
 
@@ -262,25 +246,10 @@ static error__t parse_section(
     return error  ?:  FAIL_("Unknown section type (%s)", section_name);
 }
 
-/* ************************************************************************* */
 
-// Uses the mask to find the offset for each entry
-error__t initialise_offset_list(void)
-{
-    error__t error = TEST_OK(fa_field_offset_list =
-        calloc(total_masked_fields(), sizeof(unsigned int)));
-    unsigned int sum = 0;
-    for (unsigned int i = 0; !error  &&  i < total_masked_fields(); i++)
-    {
-        sum += (unsigned int) get_field_size(unmask_id(i));
-        fa_field_offset_list[i] = sum;
-    }
-
-    return error;
-}
-
-
-error__t initialise_field_list(const char *config_file)
+// Parses an indented file describing the packets format, the output string is
+// stored in *out, caller is responsible to free the memory.
+error__t parse_raw_packet(const char *config_file, char **out)
 {
     fa_entries = malloc(MAX_ENTRY_COUNT * sizeof(struct fa_entry));
     struct indent_parser parser = {
@@ -289,49 +258,118 @@ error__t initialise_field_list(const char *config_file)
 
     error__t error =
         parse_indented_file(config_file, &parser);
+    *out = strndup(formatted_packet, MAX_PACKET_STRING_LENGTH);
     return error;
 }
 
 
-// Returns total amount of fields
-unsigned int get_field_count(void)
+/* ************************************************************************* */
+
+
+// Count the number of delimeters inside of the string
+static unsigned int approximate_field_count(const char *string, char delim)
 {
-    return field_count;
+    unsigned int tally = 0;
+    while (*string != '\0')
+    {
+        tally += *string == delim;
+        string++;
+    }
+    return tally;
 }
 
-// Returns the size of the field at id in bytes, returns 0 for out of bounds
-size_t get_field_size(unsigned int id)
+
+error__t parse_formatted_packet(
+    const char **packet_string, struct fa_field **out_fields,
+    unsigned int *count)
 {
-    return (id > field_count)  ?  0  : fa_fields[id].size / 8;
+    char field_delimeter = ',';
+    char id_delimeter = '-';
+    unsigned int initial_estimate = approximate_field_count(*packet_string, ',');
+    *out_fields = CALLOC(struct fa_field, initial_estimate);
+    error__t error = ERROR_OK;
+    while (!error && **packet_string != '\0')
+    {
+        char instance_name[MAX_INSTANCE_NAME_LENGTH];
+        error =
+            parse_alphanum_name(packet_string,
+                instance_name, MAX_INSTANCE_NAME_LENGTH)  ?:
+            parse_char(packet_string, id_delimeter)  ?:
+            parse_char(packet_string, '[');
+
+        // Parsing the fields
+        while (!error  && !read_char(packet_string, ']'))
+        {
+            char field_id[MAX_FIELD_NAME_LENGTH];
+            unsigned int field_size = 0;
+            char field_name[MAX_FIELD_NAME_LENGTH];
+            error =
+                parse_alphanum_name(packet_string,
+                    field_id, MAX_FIELD_NAME_LENGTH)  ?:
+                parse_char(packet_string, id_delimeter)  ?:
+                parse_uint(packet_string, &field_size)   ?:
+                parse_char(packet_string, field_delimeter)  ?:
+                format_string_(field_name, MAX_FIELD_NAME_LENGTH,
+                    "%s-%s", instance_name, field_id);
+
+            if (!error)
+            {
+                (*out_fields)[*count] = (struct fa_field) {
+                    .id = strdup(field_name),
+                    .size = field_size,
+                };
+                (*count)++;
+            }
+        }
+
+        skip_whitespace(packet_string);
+    }
+
+    return error  ?:
+        TEST_OK_(*count < MAX_FA_FIELD_COUNT,
+        "Too many fields. %d > %d", *count, MAX_FA_FIELD_COUNT);
+}
+
+
+static size_t bits_to_bytes(unsigned int num_bits)
+{
+    return num_bits / 8;
+}
+
+// Uses the mask to find the offset for each entry
+error__t initialise_offset_list(
+    struct fa_field *in_fields, const struct filter_mask *mask,
+    unsigned int masked_field_count, size_t **offset_list)
+{
+    error__t error = TEST_IO(*offset_list =
+        calloc(masked_field_count, sizeof(size_t)));
+    size_t sum = 0;
+    for (unsigned int i = 0; !error  &&  i < masked_field_count; i++)
+    {
+        sum += bits_to_bytes(in_fields[unmask_id(i)].size);
+        (*offset_list)[i] = sum;
+    }
+
+    return error;
 }
 
 
 // Returns the size of the input defined in the configuration file
-size_t get_input_line_size(void)
+size_t get_input_line_size(struct fa_field *field_list, unsigned int field_count)
 {
-    size_t sum = 0;
+    unsigned int sum = 0;
     for (unsigned int id = 0; id < field_count; id++)
-        sum += get_field_size(id);
+        sum += field_list[id].size;
 
-    return sum;
+    return bits_to_bytes(sum);
 }
 
-
-// Returns the offset of field at masked_id in bytes, returns -1 for out of bounds.
-// masked_id of -1 returns the total size of the masked field array.
-ssize_t get_field_offset(int masked_id)
+// Returns the size of the line after applying the mask
+size_t masked_line_size(
+    struct fa_field *field_list, size_t *offset_list,
+    unsigned int masked_field_count)
 {
-    unsigned int output_fa_count = total_masked_fields();
-    if (masked_id < -1 || masked_id >= (int) output_fa_count)
-        return -1;
-    if (masked_id == -1)
-        return (ssize_t) fa_field_offset_list[output_fa_count - 1];
-    else
-        return (ssize_t) fa_field_offset_list[masked_id];
-}
-
-error__t write_fa_ids(
-    struct buffered_file *output, const struct filter_mask *archive_mask)
-{
-    return ERROR_OK;
+    size_t penultimate_offset = offset_list[masked_field_count - 1];
+    struct fa_field final_field = field_list[unmask_id(masked_field_count - 1)];
+    return penultimate_offset + bits_to_bytes(final_field.size);
 }

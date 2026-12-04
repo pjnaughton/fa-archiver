@@ -18,12 +18,12 @@
 #include "error.h"
 #include "parse.h"
 
-#include "indexer.h"
+#include "packet_config.h"
 #include "buffer.h"
 #include "sniffer.h"
 #include "network.h"
 
-#define NUM_VALUES 256
+#define NUM_VALUES 512
 
 #define NS_S    1000000000      // 1e9 ns per second
 #define NS_US   1000            // 1e3 ns per microsecond
@@ -32,8 +32,9 @@
 // Opts
 static const char *ip_address = NULL;
 static unsigned int port = 2048;
-unsigned int message_count = 0;
-double freq_rate = 10; // KHz
+static unsigned int message_count = 0;
+static double freq_rate = 10; // KHz
+static unsigned int packet_size = 5120;
 
 #define KHZ_TO_NSEC(x) (long)((double) 1 / ((x)*1000) * NS_S)
 
@@ -103,7 +104,7 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        uint64_t payload[640];
+        uint64_t payload[packet_size];
         prepare_payload(payload, i);
         advance_deadline(&deadline);
         error = send_payload(sock, payload, sizeof(payload), &deadline);
@@ -163,7 +164,8 @@ static error__t process_args(int argc, char *argv[])
 {
     return
         DO(process_options(&argc, &argv))  ?:
-        TEST_OK_(argc == 0, "Incorrect number of arguments");
+        TEST_OK_(argc == 1, "Incorrect number of arguments")  ?:
+        DO_PARSE(parse_uint, argv[0], &packet_size);
 }
 
 
