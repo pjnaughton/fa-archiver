@@ -50,8 +50,6 @@
 #include "error.h"
 #include "buffer.h"
 
-#include "replay.h"
-
 #include "sniffer.h"
 
 
@@ -136,7 +134,7 @@ error__t interrupt_sniffer(void)
 
 static error__t reset_empty_sniffer(void) { return ERROR_OK; }
 static error__t read_empty_sniffer(
-    input_block_t *block, size_t block_size, uint64_t *timestamp)
+    uint8_t *block, size_t block_size, uint64_t *timestamp)
 {
     return FAIL_("Cannot read from empty sniffer");
 }

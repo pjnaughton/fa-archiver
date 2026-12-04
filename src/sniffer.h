@@ -44,7 +44,7 @@ struct io_status {
 struct sniffer_context
 {
     error__t (*reset)(void);
-    error__t (*read)(uint8_t *block, size_t block_size, uint64_t *timestamp);
+    error__t (*read)(uint8_t *input_block, size_t block_size, uint64_t *timestamp);
     error__t (*status)(struct io_status *status);
     error__t (*interrupt)(void);
 };

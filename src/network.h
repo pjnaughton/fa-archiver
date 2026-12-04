@@ -31,11 +31,6 @@
  *      michael.abbott@diamond.ac.uk
  */
 
- #include "stdint.h"
-
-
-#define MAX_PACKET_SIZE 9000
-
 /* Sniffer interface for gigabit ethernet. */
 error__t initialise_network(
     int port, size_t input_line_size_, const struct sniffer_context **context);
