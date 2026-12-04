@@ -537,10 +537,11 @@ int main(int argc, char **argv)
     else
     {
         initialise_capture_mask(&archive_mask, fa_field_count);
+        unsigned int masked_count = count_mask_bits(&archive_mask, fa_field_count);
         error = initialise_offset_list(
-            field_list, &archive_mask, total_masked_fields(), &fa_offset_list);
+            field_list, &archive_mask, masked_count, &fa_offset_list);
         unsigned int max_field_offset = (unsigned int)
-            masked_line_size(field_list, fa_offset_list, total_masked_fields());
+            masked_line_size(field_list, fa_offset_list, masked_count);
         if (!error)
         {
             if (dry_run)

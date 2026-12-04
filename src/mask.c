@@ -251,10 +251,6 @@ unsigned int unmask_id(unsigned int id)
     return capture_mask[id];
 }
 
-unsigned int total_masked_fields(void)
-{
-    return output_id_count;
-}
 error__t write_fa_ids(
     struct buffered_file *output, const struct filter_mask *archive_mask)
 {
