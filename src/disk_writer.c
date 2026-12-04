@@ -229,7 +229,7 @@ void request_read(void)
 
 static pthread_mutex_t dd_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dd_signal = PTHREAD_COND_INITIALIZER;
-static volatile atomic_bool dd_running = true;
+static atomic_bool dd_running = true;
 static bool dd_mlocked = false;
 
 

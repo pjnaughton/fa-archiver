@@ -27,6 +27,7 @@
  *      michael.abbott@diamond.ac.uk
  */
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -528,7 +529,7 @@ static size_t timestamps_count = 0;     // Current number of captured timestamps
 
 /* Capture of data can be interrupted by Ctrl-C.  This is simply implemented by
  * resetting the running flag which is polled during capture. */
-static volatile bool running = true;
+static atomic_bool running = true;
 
 static void interrupt_capture(int signum)
 {

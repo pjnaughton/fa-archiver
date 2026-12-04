@@ -98,7 +98,7 @@ static int eth_socket;
 
 static struct pollfd pfd;
 
-static volatile sig_atomic_t interrupted = false;
+static atomic_bool interrupted = false;
 
 
 /* ************************************************************************* */
@@ -260,7 +260,7 @@ static error__t analyse_stats(void)
 /* Sniffer Methods */
 
 static unsigned int curr_block = 0;
-static volatile bool reader_active;
+static atomic_bool reader_active;
 
 static error__t eth_sniffer_read(
     uint8_t *input_block, size_t input_block_size, uint64_t *timestamp)
