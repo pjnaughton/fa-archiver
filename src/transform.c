@@ -77,7 +77,7 @@ static struct decimated_data *dd_area;
 static unsigned int events_fa_id;           // Input id or -1
 static unsigned int events_fa_id_output;    // Output id or -1
 
-/* Numbers of normal and decimated samples per entry in a single input block. */
+/* Numbers of normal and decimated input lines in a single input block. */
 static unsigned int input_line_count;
 static unsigned int input_decimation_count;
 
@@ -92,9 +92,12 @@ static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t page_size;    // 4096
 
 
+// Contains information of the individual fields in an input line.
 struct fa_field *fa_field_list;
-unsigned int fa_field_count;
+// Contains the byte offset of the masked fields ignoring non-masked fields
 size_t *fa_offset_list;
+// Total number of fields in an input line
+unsigned int fa_field_count;
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -191,25 +194,41 @@ static void initialise_io_buffer(void)
 /* To make reading of individual BPMs more efficient (the usual usage) we
  * transpose frames into individual BPMs  */
 
-/* Transpose a block of lines into input block */
-error__t transpose_batch(
-    const uint8_t *const line_batch[], uint8_t *output,
-    unsigned int batch_size, size_t num_cols, size_t column_offset)
+// Finds the bytes offset a row down, this is not simply a multiple of the
+// number of columns as the two fields may have different sizes.
+static size_t next_offset(
+    unsigned int id, size_t num_cols, size_t column_offset)
 {
-    size_t field_offset = column_offset;
-    error__t error = ERROR_OK;
+    if (id == fa_field_count - 1)
+        return 0;
+    return
+        (num_cols - column_offset) * (fa_field_list[id].size / 8) +
+        column_offset * (fa_field_list[id + 1].size / 8);
+}
+
+static size_t input_field_offset(unsigned int id)
+{
+    size_t sum = 0;
+    for (unsigned int i = 0; i < id; i++)
+        sum += fa_field_list[i].size / 8;
+    return sum;
+}
+
+
+/* Transpose a block of lines into an input block */
+void transpose_batch(
+    const uint8_t *const line_batch[], uint8_t *output,
+    unsigned int batch_size, size_t column_offset)
+{
+    size_t field_offset = column_offset * fa_field_list[0].size / 8;
     for (unsigned int field_id = 0; field_id < fa_field_count; field_id++)
     {
         size_t field_size = fa_field_list[field_id].size / 8;
-        for (unsigned int j = 0; !error  &&  j < batch_size; j++)
-        {
-            memcpy(&output[field_offset + j],
-                &line_batch[j][field_id], field_size);
-        }
-        field_offset += field_size * num_cols;
+        for (unsigned int b = 0; b < batch_size; b++)
+            memcpy(&output[field_offset + b * field_size],
+                &line_batch[b][input_field_offset(field_id)], field_size);
+        field_offset += next_offset(field_id, input_line_count, column_offset);
     }
-
-    return error;
 }
 
 
@@ -868,9 +887,7 @@ void initialise_transform(
         fa_field_list, &header->archive_mask,
         header->archive_mask_count, &fa_offset_list);
 
-    input_line_count =
-         header->input_block_size /
-             header->input_line_size;
+    input_line_count = header->input_block_size / header->input_line_size;
     input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);

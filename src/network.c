@@ -101,12 +101,13 @@ static unsigned int decode_messages(
 
     for (int i = 0; i < num_msg; i ++)
     {
-        if (!error_report(TEST_IO_(valid += message[i].msg_len , "Malformed Packet")))
+        if (!error_report(TEST_OK_(message[i].msg_len == input_line_size,
+            "Malformed Packet"))
+        )
             batch[valid++] = payload_buffer[i];
     }
     if (valid > 0)
-        error_report(transpose_batch(
-            batch, block, valid, num_cols, column_offset));
+        transpose_batch(batch, block, valid, column_offset);
     return valid;
 }
 

@@ -62,9 +62,9 @@ const struct data_index *_const read_index(unsigned int ix);
  * constant header fields. */
 const struct disk_header *_const get_header(void);
 
-error__t transpose_batch(
+void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
-    unsigned int batch_size, size_t num_cols, size_t column_offset);
+    unsigned int batch_size, size_t column_offset);
 
 void initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,

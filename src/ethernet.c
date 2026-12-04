@@ -205,7 +205,7 @@ static void decode_block(
             (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
 
     const uint8_t *batch[BATCH];
-    unsigned int batch_idx = 0;
+    unsigned int batch_count = 0;
 
     while(!interrupted &&
         *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
@@ -219,14 +219,13 @@ static void decode_block(
             "Malformed Packet. Expected length %zu bytes received %zu)",
             input_line_size, udp_payload_size)))
         {
-            batch[batch_idx++] = (const uint8_t *)(udp_packet + 1);
+            batch[batch_count++] = (const uint8_t *)(udp_packet + 1);
             *lines_read += 1;
-            if (batch_idx == BATCH)
+            if (batch_count == BATCH)
             {
                 transpose_batch(
-                    batch, input_block, batch_idx,
-                    lines_wanted, *lines_read - batch_idx);
-                batch_idx = 0;
+                    batch, input_block, batch_count, *lines_read - batch_count);
+                batch_count = 0;
             }
             // Time for the next packet!
         }
@@ -236,10 +235,9 @@ static void decode_block(
         curr_idx++;
     }
     // Transpose the remaining packets
-    if (batch_idx)
+    if (batch_count)
          transpose_batch(
-            batch, (void *)input_block, batch_idx,
-            lines_wanted, *lines_read - batch_idx);
+            batch, (void *)input_block, batch_count, *lines_read - batch_count);
     curr_idx %= block->hdr.bh1.num_pkts;
     if (curr_idx == 0)
         curr_packet = NULL;
