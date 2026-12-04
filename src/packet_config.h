@@ -3,7 +3,7 @@ struct filter_mask;
 
 struct fa_field {
     char *id;
-    unsigned int size;  // bits
+    unsigned int size;  // bytes
 };
 
 

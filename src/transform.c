@@ -200,15 +200,15 @@ static size_t next_row_offset(
     if (id == fa_field_count - 1)
         return 0;
     return
-        (num_cols - column_offset) * (fa_field_list[id].size / 8) +
-        column_offset * (fa_field_list[id + 1].size / 8);
+        (num_cols - column_offset) * fa_field_list[id].size +
+        column_offset * fa_field_list[id + 1].size;
 }
 
 static size_t input_field_offset(unsigned int id)
 {
     size_t sum = 0;
     for (unsigned int i = 0; i < id; i++)
-        sum += fa_field_list[i].size / 8;
+        sum += fa_field_list[i].size;
     return sum;
 }
 
@@ -218,10 +218,10 @@ void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t column_offset)
 {
-    size_t field_offset = column_offset * fa_field_list[0].size / 8;
+    size_t field_offset = column_offset * fa_field_list[0].size;
     for (unsigned int field_id = 0; field_id < fa_field_count; field_id++)
     {
-        size_t field_size = fa_field_list[field_id].size / 8;
+        size_t field_size = fa_field_list[field_id].size;
         for (unsigned int b = 0; b < batch_size; b++)
             memcpy(&output[field_offset + b * field_size],
                 &line_batch[b][input_field_offset(field_id)], field_size);
@@ -242,7 +242,7 @@ static error__t insert_transposed_block(const uint8_t *input_block)
     for (unsigned int id = 0; !error  &&  id < header->archive_mask_count; id ++)
     {
         size_t row_size =
-            fa_field_list[unmask_id(id)].size * (size_t) input_line_count / 8;
+            fa_field_list[unmask_id(id)].size * (size_t) input_line_count;
         size_t row_offset = fa_offset_list[id] * input_line_count;
         memcpy(fa_block(id), input_block + row_offset, row_size);
     }
@@ -436,9 +436,9 @@ static error__t decimate_block(const uint8_t *input_block)
     {
         unsigned int field_id = unmask_id(id);
         size_t row_offset =
-            fa_offset_list[id] * (size_t) input_line_count / 8;
+            fa_offset_list[id] * (size_t) input_line_count;
         decimate_row(field_id, input_block + row_offset,
-            fa_field_list[field_id].size / 8, d_block(id),
+            fa_field_list[field_id].size, d_block(id),
             &double_accumulators[id]);
     }
     return error;

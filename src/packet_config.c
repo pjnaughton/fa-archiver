@@ -27,12 +27,14 @@
 #define MAX_ENTRY_NAME_LENGTH 32
 #define MAX_FIELD_COUNT_PER_ENTRY 128
 
+
 struct fa_entry {
     char *name;
     struct fa_field *fields;
     unsigned int field_count;
     unsigned int repeat_start;
 };
+
 
 static unsigned int entry_count = 0;
 static struct fa_entry *fa_entries;
@@ -279,6 +281,12 @@ static unsigned int approximate_field_count(const char *string, char delim)
 }
 
 
+static size_t bits_to_bytes(unsigned int num_bits)
+{
+    return num_bits / 8;
+}
+
+
 error__t parse_formatted_packet(
     const char **packet_string, struct fa_field **out_fields,
     unsigned int *count)
@@ -316,7 +324,9 @@ error__t parse_formatted_packet(
             {
                 (*out_fields)[*count] = (struct fa_field) {
                     .id = strdup(field_name),
-                    .size = field_size,
+                    // For the time being just cast each to bytes
+                    // Worry about the half byte fields later
+                    .size = (unsigned int) bits_to_bytes(field_size),
                 };
                 (*count)++;
             }
@@ -330,12 +340,6 @@ error__t parse_formatted_packet(
         "Too many fields. %d > %d", *count, MAX_FA_FIELD_COUNT);
 }
 
-
-static size_t bits_to_bytes(unsigned int num_bits)
-{
-    return num_bits / 8;
-}
-
 // Uses the mask to find the offset for each entry
 error__t initialise_offset_list(
     struct fa_field *in_fields, const struct filter_mask *mask,
@@ -346,7 +350,7 @@ error__t initialise_offset_list(
     size_t sum = 0;
     for (unsigned int i = 0; !error  &&  i < masked_field_count; i++)
     {
-        sum += bits_to_bytes(in_fields[unmask_id(i)].size);
+        sum += in_fields[unmask_id(i)].size;
         (*offset_list)[i] = sum;
     }
 
@@ -361,15 +365,17 @@ size_t get_input_line_size(struct fa_field *field_list, unsigned int field_count
     for (unsigned int id = 0; id < field_count; id++)
         sum += field_list[id].size;
 
-    return bits_to_bytes(sum);
+    return sum;
 }
 
-// Returns the size of the line after applying the mask
+// Returns the size of the line after applying the mask, particulary useful when
+// indexing into a major block
 size_t masked_line_size(
     struct fa_field *field_list, size_t *offset_list,
     unsigned int masked_field_count)
 {
-    size_t penultimate_offset = offset_list[masked_field_count - 1];
-    struct fa_field final_field = field_list[unmask_id(masked_field_count - 1)];
-    return penultimate_offset + bits_to_bytes(final_field.size);
+    unsigned int final_id = masked_field_count - 1;
+    size_t penultimate_offset = offset_list[final_id];
+    struct fa_field final_field = field_list[unmask_id(final_id)];
+    return penultimate_offset + final_field.size;
 }
