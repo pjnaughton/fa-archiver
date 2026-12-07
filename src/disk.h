@@ -197,6 +197,6 @@ error__t get_filesize(int disk_fd, uint64_t *file_size);
 error__t validate_header(struct disk_header *header, uint64_t file_size);
 /* Outputs header information in user friendly format. */
 void print_header(
-    FILE *out, struct disk_header *header, unsigned int fa_entry_count);
+    FILE *out, struct disk_header *header);
 /* Locks archive for exclusive access. */
 error__t lock_archive(int disk_fd);

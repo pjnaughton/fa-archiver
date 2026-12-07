@@ -354,8 +354,7 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 }
 
 
-void print_header(
-    FILE *out, struct disk_header *header, unsigned int fa_entry_count)
+void print_header(FILE *out, struct disk_header *header)
 {
     char mask_string[RAW_MASK_BYTES+1];
     char format_string[256];
@@ -366,9 +365,9 @@ void print_header(
         return;
     }
 
-    format_raw_mask(&header->archive_mask, fa_entry_count, mask_string);
+    format_raw_mask(&header->archive_mask, header->fa_entry_count, mask_string);
     if (error_discard(format_readable_mask(
-            &header->archive_mask, fa_entry_count,
+            &header->archive_mask, header->fa_entry_count,
             format_string, sizeof(format_string))))
         sprintf(format_string, "...");
     double sample_frequency =

@@ -333,7 +333,7 @@ static error__t prepare_new_header(
             first_decimation, second_decimation, sample_frequency,
             timestamp_iir, fa_field_count, fa_entry_count,
             archived_line_size, formatted_packet)  ?:
-        DO(print_header(stdout, header, fa_entry_count));
+        DO(print_header(stdout, header));
 }
 
 static error__t write_new_header(
@@ -469,7 +469,7 @@ static error__t prepare_read_only(void)
             IF(do_validate,
                 get_filesize(file_fd, &file_size)  ?:
                 validate_header(&header, file_size))  ?:
-            IF(dump_header, DO(print_header(stdout, &header, fa_entry_count)))  ?:
+            IF(dump_header, DO(print_header(stdout, &header)))  ?:
             IF(dump_index, do_dump_index(file_fd, &header)),
 
             // Close opened file

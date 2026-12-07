@@ -335,8 +335,7 @@ static void do_ddprocess_command(struct node *node)
 {
     struct decimated_data *dd_area = dd_data + node->dd_offset;
 
-    error_report(TEST_OK_(memcpy(dd_area, &node->data, DECIMATED_DATA_SIZE),
-        "Failed to write double decimated data"));
+    memcpy(dd_area, &node->data, DECIMATED_DATA_SIZE);
 }
 
 
