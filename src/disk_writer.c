@@ -110,9 +110,10 @@ error__t initialise_disk_writer(
 
     *input_block_size = header->input_block_size;
     const char *packet_string = header->packet_string;
+    unsigned int fa_entry_count = 0;
     return
         parse_formatted_packet(&packet_string,
-            fa_field_list, fa_field_count)  ?:
+            fa_field_list, fa_field_count, &fa_entry_count)  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
@@ -121,7 +122,7 @@ error__t initialise_disk_writer(
             (off_t) header->dd_data_start))  ?:
         DO(initialise_transform(
             header, data_index, dd_data, events_fa_id,
-            *fa_field_list, *fa_field_count));
+            *fa_field_list, *fa_field_count, fa_entry_count));
 }
 
 static void close_disk(void)

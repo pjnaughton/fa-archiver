@@ -69,7 +69,8 @@ void transpose_batch(
 void initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
     struct decimated_data *dd_area_, unsigned int events_fa_id_,
-    struct fa_field *fa_field_list_, unsigned int fa_field_count_);
+    struct fa_field *fa_field_list_, unsigned int fa_field_count_,
+    unsigned int fa_entry_count);
 // !!!!!!
 // Not right.  Returns DD data area.
 const struct decimated_data *_const get_dd_area(void);

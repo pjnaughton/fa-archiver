@@ -54,8 +54,8 @@
 
 #include "mask.h"
 
-/* Count of IDs being stored. */
-static unsigned int output_id_count;
+/* Count of fields being stored. */
+static unsigned int fields_masked = 0;
 /* Holds index of the row in the input block of the entries which are captured */
 static unsigned int *capture_mask;
 
@@ -120,23 +120,23 @@ static error__t parse_raw_mask(
 
 
 error__t parse_mask(
-    const char **string, unsigned int fa_field_count, struct filter_mask *mask)
+    const char **string, unsigned int fa_entry_count, struct filter_mask *mask)
 {
     memset(mask->mask, 0, sizeof(mask->mask));
 
     if (read_char(string, 'R'))
-        return parse_raw_mask(string, fa_field_count, mask);
+        return parse_raw_mask(string, fa_entry_count, mask);
 
     error__t error = ERROR_OK;
     do {
         unsigned int id;
-        error = parse_id(string, fa_field_count, &id);
+        error = parse_id(string, fa_entry_count, &id);
         if (!error)
         {
             unsigned int end_id = id;
             if (read_char(string, '-'))
                 error =
-                    parse_id(string, fa_field_count, &end_id)  ?:
+                    parse_id(string, fa_entry_count, &end_id)  ?:
                     TEST_OK_(id <= end_id,
                         "Range %d-%d is empty", id, end_id);
             for (unsigned int i = id; !error  &&  i <= end_id; i ++)
@@ -232,23 +232,53 @@ unsigned int format_mask(
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Support for list of FA ids. */
 
-void initialise_capture_mask(struct filter_mask *mask, unsigned int fa_field_count)
+error__t initialise_capture_mask(
+    const char *packet_string, struct filter_mask *mask,
+    unsigned int fa_entry_count, unsigned int fa_field_count)
 {
-    output_id_count = count_mask_bits(mask, fa_field_count);
-    capture_mask = malloc(output_id_count * sizeof(unsigned int));
-    unsigned int tally = 0;
-    for (unsigned int i = 0;
-        i < output_id_count && tally < output_id_count; i++)
+    capture_mask = malloc(fa_field_count * sizeof(unsigned int));
+    for (unsigned int i = 0; i < fa_field_count; i++)
+        capture_mask[i] = i;
+
+    unsigned int field_idx = 0;
+    unsigned int value_to_remove = (unsigned int) -1;
+    error__t error = ERROR_OK;
+
+    // Flag each field which is not in the mask
+    for (unsigned int i = 0; !error  &&  i < fa_entry_count; i++)
     {
-        if (test_mask_bit(mask, i))
-            capture_mask[tally++] = i;
+        unsigned int fields_in_entry = 0;
+        error = count_fields_in_entry(
+            packet_string, fa_entry_count, i, &fields_in_entry);
+        if (!error)
+        {
+            if (!test_mask_bit(mask, i))
+                for (unsigned int j = 0; j < fields_in_entry; j++)
+                    capture_mask[field_idx + j] = value_to_remove;
+
+            field_idx += fields_in_entry;
+        }
     }
-    ASSERT_OK(tally == output_id_count);
+
+    // Remove all flagged fields from the mask
+    for (size_t i = 0; !error  &&  i < fa_field_count; i++) {
+        if (capture_mask[i] != value_to_remove) {
+            capture_mask[fields_masked++] = capture_mask[i];
+        }
+    }
+
+    return error;
+
 }
 
-unsigned int unmask_id(unsigned int id)
+unsigned int unmask_id(unsigned int field_id)
 {
-    return capture_mask[id];
+    return capture_mask[field_id];
+}
+
+unsigned int total_masked_fields()
+{
+    return fields_masked;
 }
 
 error__t write_fa_ids(

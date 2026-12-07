@@ -36,7 +36,13 @@ struct fa_entry {
 };
 
 
+static const char field_delimeter = ',';
+static const char id_delimeter = '-';
+static const char end_entry_field_delimeter = ']';
+static const char start_entry_field_delimeter = '[';
+
 static unsigned int entry_count = 0;
+static unsigned int packet_entry_count = 0;
 static struct fa_entry *fa_entries;
 
 typedef error__t (*parse_func_t)(void *, const char**, struct indent_parser *);
@@ -182,19 +188,22 @@ static error__t parse_subpacket(
     error__t error = parse_alphanum_name(
         line, instance_name, sizeof(instance_name))  ?:
         format_string(
-            &pFormatted_packet, &remaining_size, "%s-[", instance_name);
+            &pFormatted_packet, &remaining_size, "%s%c%c",
+            instance_name, id_delimeter, start_entry_field_delimeter);
 
 
     for (size_t i = 0; !error  &&  i < entry->field_count; i++)
     {
         struct fa_field field = entry->fields[i];
         error = format_string(&pFormatted_packet, &remaining_size,
-            "%s-%u,", field.id, field.size);
+            "%s%c%u%c", field.id, id_delimeter,field.size, field_delimeter);
     }
 
     if (!error)
-        error = format_string(&pFormatted_packet, &remaining_size, "] ");
+        error = format_string(&pFormatted_packet, &remaining_size, "%c ",
+            end_entry_field_delimeter);
 
+    packet_entry_count += 1;
     return error;
 }
 
@@ -251,7 +260,8 @@ static error__t parse_section(
 
 // Parses an indented file describing the packets format, the output string is
 // stored in *out, caller is responsible to free the memory.
-error__t parse_raw_packet(const char *config_file, char **out)
+error__t parse_raw_packet(
+    const char *config_file, char **out)
 {
     fa_entries = malloc(MAX_ENTRY_COUNT * sizeof(struct fa_entry));
     struct indent_parser parser = {
@@ -259,8 +269,9 @@ error__t parse_raw_packet(const char *config_file, char **out)
     };
 
     error__t error =
-        parse_indented_file(config_file, &parser);
-    *out = strndup(formatted_packet, MAX_PACKET_STRING_LENGTH);
+        parse_indented_file(config_file, &parser)  ?:
+        DO(*out = strndup(formatted_packet, MAX_PACKET_STRING_LENGTH));
+
     return error;
 }
 
@@ -269,17 +280,16 @@ error__t parse_raw_packet(const char *config_file, char **out)
 
 
 // Count the number of delimeters inside of the string
-static unsigned int approximate_field_count(const char *string, char delim)
+static unsigned int count_fields(const char *string)
 {
     unsigned int tally = 0;
     while (*string != '\0')
     {
-        tally += *string == delim;
+        tally += *string == field_delimeter;
         string++;
     }
     return tally;
 }
-
 
 static size_t bits_to_bytes(unsigned int num_bits)
 {
@@ -289,11 +299,9 @@ static size_t bits_to_bytes(unsigned int num_bits)
 
 error__t parse_formatted_packet(
     const char **packet_string, struct fa_field **out_fields,
-    unsigned int *count)
+    unsigned int *field_count, unsigned int *fa_entry_count)
 {
-    char field_delimeter = ',';
-    char id_delimeter = '-';
-    unsigned int initial_estimate = approximate_field_count(*packet_string, ',');
+    unsigned int initial_estimate = count_fields(*packet_string);
     *out_fields = CALLOC(struct fa_field, initial_estimate);
     error__t error = ERROR_OK;
     while (!error && **packet_string != '\0')
@@ -303,10 +311,13 @@ error__t parse_formatted_packet(
             parse_alphanum_name(packet_string,
                 instance_name, MAX_INSTANCE_NAME_LENGTH)  ?:
             parse_char(packet_string, id_delimeter)  ?:
-            parse_char(packet_string, '[');
+            parse_char(packet_string, start_entry_field_delimeter);
+
+        if (!error)
+            (*fa_entry_count)++;
 
         // Parsing the fields
-        while (!error  && !read_char(packet_string, ']'))
+        while (!error  && !read_char(packet_string, end_entry_field_delimeter))
         {
             char field_id[MAX_FIELD_NAME_LENGTH];
             unsigned int field_size = 0;
@@ -318,17 +329,17 @@ error__t parse_formatted_packet(
                 parse_uint(packet_string, &field_size)   ?:
                 parse_char(packet_string, field_delimeter)  ?:
                 format_string_(field_name, MAX_FIELD_NAME_LENGTH,
-                    "%s-%s", instance_name, field_id);
+                    "%s-%s%c", instance_name, field_id, field_delimeter);
 
             if (!error)
             {
-                (*out_fields)[*count] = (struct fa_field) {
+                (*out_fields)[*field_count] = (struct fa_field) {
                     .id = strdup(field_name),
                     // For the time being just cast each to bytes
                     // Worry about the half byte fields later
                     .size = (unsigned int) bits_to_bytes(field_size),
                 };
-                (*count)++;
+                (*field_count)++;
             }
         }
 
@@ -336,9 +347,38 @@ error__t parse_formatted_packet(
     }
 
     return error  ?:
-        TEST_OK_(*count < MAX_FA_FIELD_COUNT,
-        "Too many fields. %d > %d", *count, MAX_FA_FIELD_COUNT);
+        TEST_OK_(*field_count < MAX_FA_FIELD_COUNT,
+        "Too many fields. %d > %d", *field_count, MAX_FA_FIELD_COUNT);
 }
+
+
+
+error__t count_fields_in_entry(
+    const char *packet_string, unsigned int fa_entry_count,
+    unsigned int entry_id, unsigned int *entry_field_count)
+{
+    error__t error = TEST_OK(entry_id < fa_entry_count);
+    if (error)
+        return error;
+
+    unsigned int current_entry = 0;
+    while (current_entry != entry_id)
+    {
+        while (!read_char(&packet_string, end_entry_field_delimeter))
+            packet_string++;
+
+        current_entry++;
+    }
+
+    char *entry_string_to_end = strdup(packet_string);
+    char token_delimeter[3];
+    sprintf(token_delimeter, "%c ", end_entry_field_delimeter);
+    char *entry_string = strtok(entry_string_to_end, token_delimeter);
+    *entry_field_count = count_fields(entry_string);
+    free(entry_string_to_end);
+    return error;
+}
+
 
 // Uses the mask to find the offset for each entry
 error__t initialise_offset_list(
@@ -368,8 +408,7 @@ size_t get_input_line_size(struct fa_field *field_list, unsigned int field_count
     return sum;
 }
 
-// Returns the size of the line after applying the mask, particulary useful when
-// indexing into a major block
+// Returns the size of na input line after applying the mask
 size_t masked_line_size(
     struct fa_field *field_list, size_t *offset_list,
     unsigned int masked_field_count)

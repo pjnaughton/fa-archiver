@@ -93,10 +93,11 @@ error__t initialise_header(
     double sample_frequency,
     double timestamp_iir,
     uint32_t fa_field_count,
+    uint32_t fa_entry_count,
     unsigned int fa_archived_line_size,
     const char *packet_format)
 {
-    uint32_t archive_mask_count = count_mask_bits(archive_mask, fa_field_count);
+    uint32_t archive_mask_count = count_mask_bits(archive_mask, fa_entry_count);
 
     /* Header signature. */
     memset(header, 0, sizeof(*header));
@@ -123,12 +124,11 @@ error__t initialise_header(
     header->d_sample_count = header->major_sample_count / first_decimation;
     header->dd_sample_count = header->d_sample_count / second_decimation;
 
-    size_t fa_lines_per_major =
-        header->major_sample_count / header->archive_mask_count;
     header->major_block_size =
-        (uint32_t) (fa_lines_per_major * fa_archived_line_size +
+        (uint32_t) round_to_page(
+            (header->major_sample_count / header->archive_mask_count * fa_archived_line_size +
             (uint32_t) (archive_mask_count * header->d_sample_count) *
-            sizeof(struct decimated_data));
+            sizeof(struct decimated_data)));
 
     /* Computing the total number of samples (we count in major blocks) is a
      * little tricky, as we have to fit everything into file_size including
@@ -252,8 +252,11 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->dd_sample_count, second_decimation,
                 header->d_sample_count)  ?:
         TEST_OK_(
-                header->major_sample_count * header->archive_line_size +
-            (size_t) header->archive_mask_count * header->d_sample_count * sizeof(struct decimated_data) ==
+            round_to_page (
+                header->major_sample_count / header->archive_mask_count *
+                    header->archive_line_size) +
+                (size_t) header->archive_mask_count * header->d_sample_count *
+                    sizeof(struct decimated_data) ==
             header->major_block_size,
             "Invalid major block size: "
              "%u * %u + %u *%u * %ld) != %u",
@@ -348,7 +351,8 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 }
 
 
-void print_header(FILE *out, struct disk_header *header)
+void print_header(
+    FILE *out, struct disk_header *header, unsigned int fa_entry_count)
 {
     char mask_string[RAW_MASK_BYTES+1];
     char format_string[256];
@@ -359,10 +363,10 @@ void print_header(FILE *out, struct disk_header *header)
         return;
     }
 
-    format_raw_mask(&header->archive_mask, header->fa_field_count, mask_string);
-    if (!format_readable_mask(
-            &header->archive_mask, header->fa_field_count,
-            format_string, sizeof(format_string)))
+    format_raw_mask(&header->archive_mask, fa_entry_count, mask_string);
+    if (error_discard(format_readable_mask(
+            &header->archive_mask, fa_entry_count,
+            format_string, sizeof(format_string))))
         sprintf(format_string, "...");
     double sample_frequency =
         header->major_sample_count * 1e6 / header->last_duration;

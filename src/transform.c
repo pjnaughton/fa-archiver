@@ -869,7 +869,8 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
 void initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
     struct decimated_data *dd_area_, unsigned int events_fa_id_,
-    struct fa_field *fa_field_list_, unsigned int fa_field_count_)
+    struct fa_field *fa_field_list_, unsigned int fa_field_count_,
+    unsigned int fa_entry_count)
 {
     header = header_;
     data_index = data_index_;
@@ -878,7 +879,8 @@ void initialise_transform(
 
     fa_field_count = fa_field_count_;
     fa_field_list  = fa_field_list_;
-    initialise_capture_mask(&header->archive_mask, fa_field_count);
+    initialise_capture_mask(
+        header->packet_string, &header->archive_mask, fa_entry_count, fa_field_count);
     initialise_offset_list(
         fa_field_list, &header->archive_mask,
         header->archive_mask_count, &fa_offset_list);

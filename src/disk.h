@@ -185,6 +185,7 @@ error__t initialise_header(
     double sample_frequency,
     double timestamp_iir,
     uint32_t fa_field_count,
+    uint32_t fa_entry_count,
     unsigned int fa_archived_line_size,
     const char *packet_format);
 /* Reads the file size of the given file. */
@@ -192,6 +193,7 @@ error__t get_filesize(int disk_fd, uint64_t *file_size);
 /* Checks the given header for consistency. */
 error__t validate_header(struct disk_header *header, uint64_t file_size);
 /* Outputs header information in user friendly format. */
-void print_header(FILE *out, struct disk_header *header);
+void print_header(
+    FILE *out, struct disk_header *header, unsigned int fa_entry_count);
 /* Locks archive for exclusive access. */
 error__t lock_archive(int disk_fd);
