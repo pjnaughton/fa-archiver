@@ -114,25 +114,32 @@ static unsigned int d_offset;      // Current decimated sample count
 /* Two helper routines for converting sample number (within a major block) and
  * bpm id (as an index into the archive mask) into offsets into a major block
  * for both FA and D data. */
-static inline size_t fa_data_offset(unsigned int sample, unsigned int id)
+static inline size_t fa_data_offset(unsigned int id)
 {
-    return fa_offset_list[id] * sample;
+    size_t offset = fa_offset_list[id] * header->major_sample_count
+              + (size_t) fa_offset * fa_field_list[unmask_id(id)].size;
+
+    ASSERT_OK(offset < header->major_block_size);
+    return offset;
 }
 
 
 static size_t d_data_offset(unsigned int sample, unsigned int id)
 {
-    size_t fa_lines_per_major =
-        header->major_sample_count / header->archive_mask_count;
-    size_t d_area_offset =
-        fa_lines_per_major * header->archive_line_size;
-    return
-        d_area_offset + sizeof(struct decimated_data) * (sample + id);
+
+    size_t fa_area_size = (size_t)
+        header->major_sample_count * header->archive_row_size;
+    size_t offset =
+        fa_area_size + sizeof(struct decimated_data) *
+        ((size_t) id * header->d_sample_count + sample);
+
+    ASSERT_OK(offset < header->major_block_size);
+    return offset;
 }
 
 static inline uint8_t *fa_block(unsigned int masked_id)
 {
-    return buffers[current_buffer] + fa_data_offset(fa_offset, masked_id);
+    return buffers[current_buffer] + fa_data_offset(masked_id);
 }
 
 static inline struct decimated_data *d_block(unsigned int masked_id)
@@ -191,17 +198,6 @@ static void initialise_io_buffer(void)
 /* To make reading of individual BPMs more efficient (the usual usage) we
  * transpose frames into individual BPMs  */
 
-// Finds the bytes offset a row down, this is not simply a multiple of the
-// number of columns as the two fields may have different sizes.
-static size_t next_row_offset(
-    unsigned int id, size_t num_cols, size_t column_offset)
-{
-    if (id == fa_field_count - 1)
-        return 0;
-    return
-        (num_cols - column_offset) * fa_field_list[id].size +
-        column_offset * fa_field_list[id + 1].size;
-}
 
 static size_t input_field_offset(unsigned int id)
 {
@@ -217,19 +213,19 @@ void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t column_offset)
 {
-    size_t field_offset = column_offset * fa_field_list[0].size;
+    size_t src_offset = 0;   // start of this field within an input line
+    size_t row_start = 0;    // start of this field's row in the output block
     for (unsigned int field_id = 0; field_id < fa_field_count; field_id++)
     {
-        size_t field_size = fa_field_list[field_id].size;
+        size_t size = fa_field_list[field_id].size;
+        uint8_t *dst = output + row_start + column_offset * size;
         for (unsigned int b = 0; b < batch_size; b++)
-            memcpy(&output[field_offset + b * field_size],
-                &line_batch[b][input_field_offset(field_id)], field_size);
+            memcpy(dst + b * size, line_batch[b] + src_offset, size);
 
-        field_offset +=
-            next_row_offset(field_id, input_line_count, column_offset);
+        src_offset += size;
+        row_start += size * input_line_count;
     }
 }
-
 
 /* Inserts a single input block of FA sniffer frames to the major block.
  * Each BPM is written to its own output block. */
@@ -238,11 +234,11 @@ static error__t insert_transposed_block(const uint8_t *input_block)
     // The data is already transposed so each line corresponds to the same fa
     // entry
     error__t error = ERROR_OK;
-    for (unsigned int id = 0; !error  &&  id < header->archive_mask_count; id ++)
+    for (unsigned int id = 0; !error  &&  id < header->archive_field_count; id ++)
     {
         size_t row_size =
             fa_field_list[unmask_id(id)].size * (size_t) input_line_count;
-        size_t row_offset = fa_offset_list[id] * input_line_count;
+        size_t row_offset = input_field_offset(unmask_id(id)) * input_line_count;
         memcpy(fa_block(id), input_block + row_offset, row_size);
     }
 
@@ -316,13 +312,12 @@ static void initialise_accum(struct fa_accum *acc)
     memset(acc, 0, sizeof(struct fa_accum));
     acc->min = INT32_MAX;
     acc->max = INT32_MIN;
-    acc->min = INT32_MAX;
-    acc->max = INT32_MIN;
 }
 
 static void accum_field(struct fa_accum *acc, const uint8_t *input)
 {
-    int32_t x = *input;
+    int32_t x = 0;
+    memcpy(&x, input, sizeof(x));
     if (x < acc->min)   acc->min = x;
     if (acc->max < x)   acc->max = x;
     acc->sum += x;
@@ -333,7 +328,6 @@ static void accum_accum(struct fa_accum *result, const struct fa_accum *input)
 {
     if (input->min < result->min)   result->min = input->min;
     if (result->max < input->max)   result->max = input->max;
-    result->sum += input->sum;
     result->sum += input->sum;
     accum128_128(&result->sum_sq, &input->sum_sq);
 }
@@ -431,11 +425,11 @@ static void decimate_row(
 static error__t decimate_block(const uint8_t *input_block)
 {
     error__t error = ERROR_OK;
-    for (unsigned int id = 0; !error  &&  id < header->archive_mask_count; id ++)
+    for (unsigned int id = 0; !error  &&  id < header->archive_field_count; id ++)
     {
         unsigned int field_id = unmask_id(id);
         size_t row_offset =
-            fa_offset_list[id] * (size_t) input_line_count;
+            input_field_offset(field_id) * (size_t) input_line_count;
         decimate_row(field_id, input_block + row_offset,
             fa_field_list[field_id].size, d_block(id),
             &double_accumulators[id]);
@@ -460,7 +454,7 @@ static void double_decimate_block(void)
         header->first_decimation_log2 + header->second_decimation_log2;
 
     off64_t offset = dd_offset;
-    for (unsigned int i = 0; i < header->archive_mask_count; i ++)
+    for (unsigned int i = 0; i < header->archive_field_count; i ++)
     {
         struct decimated_data output = {};
         if (unlikely(i == events_fa_id_output))
@@ -479,7 +473,7 @@ static void double_decimate_block(void)
 static void reset_double_decimation(void)
 {
     dd_offset = header->current_major_block * header->dd_sample_count;
-    for (unsigned int i = 0; i < header->archive_mask_count; i ++)
+    for (unsigned int i = 0; i < header->archive_field_count; i ++)
         initialise_accum(&double_accumulators[i]);
 }
 
@@ -504,7 +498,7 @@ static void initialise_double_decimation(void)
 {
     events_fa_id_output =
         input_id_to_output(&header->archive_mask, events_fa_id);
-    double_accumulators = calloc(header->archive_mask_count, sizeof(struct fa_accum));
+    double_accumulators = calloc(header->archive_field_count, sizeof(struct fa_accum));
     reset_double_decimation();
 
     schedule_dd_mlock(dd_offset, header->dd_total_count);
@@ -826,6 +820,7 @@ const struct decimated_data *get_dd_area(void)
  * generating decimations as appropriate.  Schedules write to disk as
  * appropriate when buffer is full enough. */
 
+ static unsigned counter = 0;
 void process_block(const uint8_t *input_block, uint64_t timestamp)
 {
     error__t error = ERROR_OK;
@@ -847,12 +842,14 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
             {
                 WITH_MUTEX(transform_mutex)
                 {
+                    dump_binary(stdout, buffers[current_buffer], header->major_block_size);
                     write_major_block();
                     advance_index();
                 }
                 schedule_dd_mlock(dd_offset, header->dd_total_count);
             }
         }
+        counter++;
     }
 
     if (error_report(error) || !input_block)
@@ -883,7 +880,7 @@ void initialise_transform(
         header->packet_string, &header->archive_mask, fa_entry_count, fa_field_count);
     initialise_offset_list(
         fa_field_list, &header->archive_mask,
-        header->archive_mask_count, &fa_offset_list);
+        header->archive_field_count, &fa_offset_list);
 
     input_line_count = header->input_block_size / header->input_line_size;
     input_decimation_count = input_line_count >> header->first_decimation_log2;

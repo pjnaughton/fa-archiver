@@ -577,7 +577,7 @@ static error__t read_d_block(
     off64_t offset = (off64_t) (
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
-        header->archive_mask_count * fa_block_size +
+        header->archive_entry_count * fa_block_size +
         d_block_size * id);
     ssize_t bytes_read = 0;
     return

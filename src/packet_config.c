@@ -352,7 +352,6 @@ error__t parse_formatted_packet(
 }
 
 
-
 error__t count_fields_in_entry(
     const char *packet_string, unsigned int fa_entry_count,
     unsigned int entry_id, unsigned int *entry_field_count)
@@ -390,8 +389,8 @@ error__t initialise_offset_list(
     size_t sum = 0;
     for (unsigned int i = 0; !error  &&  i < masked_field_count; i++)
     {
-        sum += in_fields[unmask_id(i)].size;
         (*offset_list)[i] = sum;
+        sum += in_fields[unmask_id(i)].size;
     }
 
     return error;

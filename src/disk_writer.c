@@ -445,7 +445,6 @@ static void stop_dd_thread(void)
 /* Data processing thread. */
 
 static struct reader_state *reader;
-static volatile bool transform_enabled = true;
 
 
 static void *transform_thread(void *context)
@@ -454,7 +453,7 @@ static void *transform_thread(void *context)
     {
         uint64_t timestamp;
         const void *block = get_read_block(reader, &timestamp);
-        process_block(transform_enabled ? block : NULL, timestamp);
+        process_block(writer_running ? block : NULL, timestamp);
         if (block)
             IGNORE(TEST_OK(release_read_block(reader)));
     }
@@ -464,12 +463,12 @@ static void *transform_thread(void *context)
 
 void enable_disk_writer(bool enabled)
 {
-    transform_enabled = enabled;
+    writer_running = enabled;
 }
 
 bool disk_writer_enabled(void)
 {
-    return transform_enabled;
+    return writer_running;
 }
 
 

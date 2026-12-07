@@ -106,16 +106,19 @@ error__t initialise_header(
 
     /* Capture parameters. */
     copy_mask(&header->archive_mask, archive_mask);
-    header->archive_mask_count = archive_mask_count;
-    header->archive_line_size = fa_archived_line_size;
+    header->archive_entry_count = archive_mask_count;
+    header->archive_field_count = total_masked_fields();
+    header->archive_row_size = fa_archived_line_size;
+
     header->first_decimation_log2 = uint_log2(first_decimation);
     header->second_decimation_log2 = uint_log2(second_decimation);
     header->input_block_size = input_block_size;
     header->input_line_size = (uint32_t)
         get_input_line_size(fa_field_list, fa_field_count);
-    header->fa_field_count = fa_field_count;
     header->timestamp_iir = timestamp_iir;
 
+    header->fa_entry_count = fa_entry_count;
+    header->fa_field_count = fa_field_count;
     /* Packet parameters */
     memcpy(header->packet_string, packet_format, strlen(packet_format));
 
@@ -125,10 +128,10 @@ error__t initialise_header(
     header->dd_sample_count = header->d_sample_count / second_decimation;
 
     header->major_block_size =
-        (uint32_t) round_to_page(
-            (header->major_sample_count / header->archive_mask_count * fa_archived_line_size +
-            (uint32_t) (archive_mask_count * header->d_sample_count) *
-            sizeof(struct decimated_data)));
+       (uint32_t) round_to_page(
+            (size_t) header->major_sample_count * header->archive_row_size +
+            (size_t) header->archive_field_count * header->d_sample_count *
+                sizeof(struct decimated_data));
 
     /* Computing the total number of samples (we count in major blocks) is a
      * little tricky, as we have to fit everything into file_size including
@@ -138,7 +141,7 @@ error__t initialise_header(
     uint64_t data_size = file_size - DISK_HEADER_SIZE;
     uint32_t index_block_size = sizeof(struct data_index);
     uint32_t dd_block_size = (uint32_t) (
-        header->dd_sample_count * archive_mask_count *
+        header->dd_sample_count * header->archive_field_count *
         sizeof(struct decimated_data));
     /* Start with a simple estimate by division. */
     uint32_t major_block_count =
@@ -216,8 +219,9 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
 
+    log_message("FA entry count: %u", header->fa_entry_count);
     unsigned int archive_mask_count =
-        count_mask_bits(&header->archive_mask, header->fa_field_count);
+        count_mask_bits(&header->archive_mask, header->fa_entry_count);
     return
         /* Basic header validation. */
         validate_version(header)  ?:
@@ -227,10 +231,10 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 
         /* Data capture parameter validation. */
         TEST_OK_(
-            archive_mask_count == header->archive_mask_count,
+            archive_mask_count == header->archive_entry_count,
             "Inconsistent archive mask: %d != %"PRIu32,
-                archive_mask_count, header->archive_mask_count)  ?:
-        TEST_OK_(header->archive_mask_count > 0, "Empty capture mask")  ?:
+                archive_mask_count, header->archive_entry_count)  ?:
+        TEST_OK_(header->archive_entry_count > 0, "Empty capture mask")  ?:
         TEST_OK_(header->total_data_size <= file_size,
             "Data size in header larger than file size: %"PRIu64" > %"PRIu64,
             header->total_data_size, file_size)  ?:
@@ -253,15 +257,14 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->d_sample_count)  ?:
         TEST_OK_(
             round_to_page (
-                header->major_sample_count / header->archive_mask_count *
-                    header->archive_line_size) +
-                (size_t) header->archive_mask_count * header->d_sample_count *
-                    sizeof(struct decimated_data) ==
+                header->major_sample_count * header->archive_row_size +
+                (size_t) header->archive_field_count * header->d_sample_count *
+                    sizeof(struct decimated_data)) ==
             header->major_block_size,
             "Invalid major block size: "
              "%u * %u + %u *%u * %ld) != %u",
-                header->major_sample_count, header->archive_line_size,
-                header->archive_mask_count,
+                header->major_sample_count, header->archive_row_size,
+                header->archive_field_count,
                 header->d_sample_count, sizeof(struct decimated_data),
                 header->major_block_size)  ?:
         TEST_OK_(
@@ -277,10 +280,10 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->dd_sample_count, header->major_block_count,
                 header->dd_total_count)  ?:
         TEST_OK_(
-            header->dd_total_count * header->archive_mask_count *
+            header->dd_total_count * header->archive_entry_count *
                 sizeof(struct decimated_data) <= header->dd_data_size,
             "DD area too small: %"PRIu32" * %"PRIu32" * %zd > %"PRIu64,
-                header->dd_total_count, header->archive_mask_count,
+                header->dd_total_count, header->archive_entry_count,
                 sizeof(struct decimated_data), header->dd_data_size)  ?:
 
         TEST_OK_(
@@ -393,7 +396,7 @@ void print_header(
         header->signature, header->version,
         mask_string, format_string,
         first_decimation, second_decimation,
-            first_decimation * second_decimation, header->archive_mask_count,
+            first_decimation * second_decimation, header->archive_entry_count,
         header->input_block_size,
             header->input_block_size / header->input_line_size,
             header->fa_field_count,
