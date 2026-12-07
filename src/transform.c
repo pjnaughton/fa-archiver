@@ -122,13 +122,12 @@ static inline size_t fa_data_offset(unsigned int sample, unsigned int id)
 
 static size_t d_data_offset(unsigned int sample, unsigned int id)
 {
-    size_t lines_per_major =
+    size_t fa_lines_per_major =
         header->major_sample_count / header->archive_mask_count;
     size_t d_area_offset =
-        lines_per_major * masked_line_size(fa_field_list,
-            fa_offset_list, header->archive_mask_count);
+        fa_lines_per_major * header->archive_line_size;
     return
-        d_area_offset + (sizeof(struct decimated_data) * (sample + id));
+        d_area_offset + sizeof(struct decimated_data) * (sample + id);
 }
 
 static inline uint8_t *fa_block(unsigned int masked_id)

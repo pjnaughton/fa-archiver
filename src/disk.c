@@ -123,10 +123,12 @@ error__t initialise_header(
     header->d_sample_count = header->major_sample_count / first_decimation;
     header->dd_sample_count = header->d_sample_count / second_decimation;
 
+    size_t fa_lines_per_major =
+        header->major_sample_count / header->archive_mask_count;
     header->major_block_size =
-        (uint32_t) (
-                header->major_sample_count * fa_archived_line_size +
-             (uint32_t) (archive_mask_count * header->d_sample_count) * sizeof(struct decimated_data));
+        (uint32_t) (fa_lines_per_major * fa_archived_line_size +
+            (uint32_t) (archive_mask_count * header->d_sample_count) *
+            sizeof(struct decimated_data));
 
     /* Computing the total number of samples (we count in major blocks) is a
      * little tricky, as we have to fit everything into file_size including
