@@ -33,6 +33,10 @@
 void process_block(const uint8_t *read_block, uint64_t timestamp);
 
 
+/* Byte offset per sample of archive field 'id' */
+size_t archive_field_offset(unsigned int id);
+/* Size in bytes of archive field 'id'. */
+size_t archive_field_size(unsigned int id);
 /* Interlocked access. */
 
 /* Returns timestamp corresponding to index block containing or nearest to the

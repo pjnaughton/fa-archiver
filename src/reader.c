@@ -46,7 +46,7 @@
 #include "parse.h"
 #include "locking.h"
 
-#include "fa_sniffer.h"
+#include "packet_config.h"
 #include "mask.h"
 #include "buffer.h"
 #include "disk.h"
@@ -65,7 +65,7 @@
 /* Each connection opens its own file handle on the archive.  This is the
  * archive file. */
 static const char *archive_filename;
-static unsigned int fa_entry_count;         // Read from header at startup
+static unsigned int fa_field_count;         // Read from header at startup
 
 
 
@@ -76,6 +76,7 @@ static unsigned int fa_entry_count;         // Read from header at startup
 struct iter_mask {
     unsigned int count;
     uint16_t index[MAX_FA_FIELD_COUNT];
+    uint8_t size[MAX_FA_FIELD_COUNT];
 };
 
 
@@ -96,13 +97,11 @@ struct reader {
      *  data_mask       Mask of decimated fields to write (ignored for FA)
      *  output          Data buffer to be written to */
     void (*write_lines)(
-        unsigned int line_count, unsigned int field_count,
+        unsigned int line_count, const struct iter_mask *iter,
         struct read_buffers *read_buffers, unsigned int offset,
         unsigned int data_mask, void *output);
-    /* The size of a single output value.  For decimated data the output size
-     * depends on the selected data mask, which is of course meaningless for FA
-     * data. */
-    size_t (*output_size)(unsigned int data_mask);
+    /* The size of one output line for the selected field. */
+    size_t (*row_size)(const struct iter_mask *iter, unsigned int data_mask);
 
     unsigned int decimation_log2;       // FA samples per read sample
     unsigned int samples_per_fa_block;  // Samples in a single FA block
@@ -117,13 +116,14 @@ static error__t mask_to_archive(
     unsigned int ix = 0;
     unsigned int n = 0;
     error__t error = ERROR_OK;
-    for (unsigned int i = 0; !error  &&  i < fa_entry_count; i ++)
+    for (unsigned int i = 0; !error  &&  i < fa_field_count; i ++)
     {
         if (test_mask_bit(mask, i))
         {
             error = TEST_OK_(test_mask_bit(&header->archive_mask, i),
                 "BPM %d not in archive", i);
             iter->index[n] = (uint16_t) ix;
+            iter->size[n] = (uint8_t) archive_field_size(ix);
             n += 1;
         }
         if (test_mask_bit(&header->archive_mask, i))
@@ -417,7 +417,7 @@ static error__t transfer_data(
 {
     const struct reader *reader = parse->reader;
     const struct disk_header *header = get_header();
-    size_t line_size_out = iter->count * reader->output_size(parse->data_mask);
+    size_t line_size_out = reader->row_size(iter, parse->data_mask);
 
     error__t error = ERROR_OK;
     while (!error  &&  count > 0)
@@ -455,7 +455,7 @@ static error__t transfer_data(
                 line_count = samples_read - offset;
 
             reader->write_lines(
-                line_count, iter->count,
+                line_count, iter,
                 read_buffers, offset, parse->data_mask, line_buffer);
             release_buffer(out_buffer, line_count * line_size_out);
 
@@ -554,12 +554,13 @@ static error__t read_fa_block(
     int archive, unsigned int major_block, unsigned int id, void *block)
 {
     const struct disk_header *header = get_header();
-    size_t fa_block_size = FA_ENTRY_SIZE * header->major_sample_count;
+    size_t fa_block_size = archive_field_size(id) * header->major_sample_count;
     off64_t offset = (off64_t) (
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
-        fa_block_size * id);
+        (uint64_t) archive_field_offset(id) * header->major_sample_count);
     ssize_t bytes_read = 0;
+
     return
         DO(request_read())  ?:
         TEST_IO(lseek(archive, offset, SEEK_SET))  ?:
@@ -567,25 +568,28 @@ static error__t read_fa_block(
         TEST_OK((size_t) bytes_read == fa_block_size);
 }
 
+
 static error__t read_d_block(
     int archive, unsigned int major_block, unsigned int id, void *block)
 {
     const struct disk_header *header = get_header();
-    size_t fa_block_size = FA_ENTRY_SIZE * header->major_sample_count;
+    size_t fa_area_size =
+        (size_t) header->major_sample_count * header->archive_row_size;
     size_t d_block_size =
         sizeof(struct decimated_data) * header->d_sample_count;
     off64_t offset = (off64_t) (
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
-        header->archive_entry_count * fa_block_size +
+        fa_area_size +
         d_block_size * id);
     ssize_t bytes_read = 0;
     return
         DO(request_read())  ?:
         TEST_IO(lseek(archive, offset, SEEK_SET))  ?:
-        DO(bytes_read = read(archive, block, fa_block_size))  ?:
-        TEST_OK((size_t) bytes_read == fa_block_size);
+        DO(bytes_read = read(archive, block, d_block_size))  ?:
+        TEST_OK((size_t) bytes_read == d_block_size);
 }
+
 
 static error__t read_dd_block(
     int archive, unsigned int major_block, unsigned int id, void *block)
@@ -603,34 +607,39 @@ static error__t read_dd_block(
 
 
 static void fa_write_lines(
-    unsigned int line_count, unsigned int field_count,
+    unsigned int line_count, const struct iter_mask *iter,
     struct read_buffers *read_buffers, unsigned int offset,
     unsigned int data_mask, void *p)
 {
-    struct fa_entry *output = (struct fa_entry *) p;
+    uint8_t *output = p;
     for (unsigned int l = 0; l < line_count; l ++)
     {
-        for (unsigned int i = 0; i < field_count; i ++)
-            *output++ = ((struct fa_entry *) read_buffers->buffers[i])[offset];
+        for (unsigned int i = 0; i < iter->count; i ++)
+        {
+            size_t size = iter->size[i];
+            memcpy(output,
+                (const uint8_t *) read_buffers->buffers[i] + offset * size,
+                size);
+            output += size;
+        }
         offset += 1;
     }
 }
 
+
 static void d_write_lines(
-    unsigned int line_count, unsigned int field_count,
+    unsigned int line_count, const struct iter_mask *iter,
     struct read_buffers *read_buffers, unsigned int offset,
     unsigned int data_mask, void *p)
 {
-    struct fa_entry *output = (struct fa_entry *) p;
+    // For the time being the decimated data is only 32 bit integers, This may
+    // change in the future to be varialbe length same as the fa fields
+    int32_t *output = p;
     for (unsigned int l = 0; l < line_count; l ++)
     {
-        for (unsigned int i = 0; i < field_count; i ++)
+        for (unsigned int i = 0; i < iter->count; i ++)
         {
-            /* Each input buffer is an array of decimated_data structures which
-             * we index by offset, but we then cast this to an array of fa_entry
-             * structures to allow the individual fields to be selected by the
-             * data_mask. */
-            struct fa_entry *input = (struct fa_entry *)
+            const int32_t *input = (const int32_t *)
                 &((struct decimated_data *) read_buffers->buffers[i])[offset];
             if (data_mask & 1)  *output++ = input[0];
             if (data_mask & 2)  *output++ = input[1];
@@ -642,39 +651,41 @@ static void d_write_lines(
 }
 
 
-static size_t fa_output_size(unsigned int data_mask)
+static size_t fa_line_size(const struct iter_mask *iter, unsigned int data_mask)
 {
-    return FA_ENTRY_SIZE;
+    size_t size = 0;
+    for (unsigned int i = 0; i < iter->count; i ++)
+        size += iter->size[i];
+    return size;
 }
+
 
 /* For decimated data the data mask selects individual data fields that are
  * going to be emitted, so we count them here. */
-static size_t d_output_size(unsigned int data_mask)
+static size_t d_line_size(const struct iter_mask *iter, unsigned int data_mask)
 {
-    unsigned int count =
-        ((data_mask >> 0) & 1) + ((data_mask >> 1) & 1) +
-        ((data_mask >> 2) & 1) + ((data_mask >> 3) & 1);
-    return count * FA_ENTRY_SIZE;
+    return iter->count * (size_t) __builtin_popcount(data_mask) *
+        sizeof(int32_t);
 }
 
 
 static struct reader fa_reader = {
     .read_block = read_fa_block,
     .write_lines = fa_write_lines,
-    .output_size = fa_output_size,
+    .row_size = fa_line_size,
     .decimation_log2 = 0,
 };
 
 static struct reader d_reader = {
     .read_block = read_d_block,
     .write_lines = d_write_lines,
-    .output_size = d_output_size,
+    .row_size = d_line_size,
 };
 
 static struct reader dd_reader = {
     .read_block = read_dd_block,
     .write_lines = d_write_lines,
-    .output_size = d_output_size,
+    .row_size = d_line_size,
 };
 
 
@@ -783,7 +794,7 @@ static error__t parse_read_request(const char **string, struct read_parse *parse
         parse_char(string, 'R')  ?:
         parse_source(string, parse)  ?:
         parse_char(string, 'M')  ?:
-        parse_mask(string, fa_entry_count, &parse->read_mask)  ?:
+        parse_mask(string, fa_field_count, &parse->read_mask)  ?:
         parse_time_or_seconds(string, &parse->start)  ?:
         parse_end(string, &parse->end, &parse->samples)  ?:
         DO(parse_options(string, parse));
@@ -814,7 +825,7 @@ void initialise_reader(const char *archive)
     const struct disk_header *header = get_header();
 
     archive_filename = archive;
-    fa_entry_count = header->fa_field_count;
+    fa_field_count = header->fa_field_count;
 
     /* Initialise dynamic part of reader structures. */
     fa_reader.samples_per_fa_block  = header->major_sample_count;
@@ -826,9 +837,13 @@ void initialise_reader(const char *archive)
         header->first_decimation_log2 + header->second_decimation_log2;
     dd_reader.samples_per_fa_block  = header->dd_sample_count;
 
-    /* Make the buffer size large enough for a complete FA major block for one
-     * BPM id, allocate enough buffers to allow one user to capture a complete
-     * set of ids. */
-    initialise_buffer_pool(
-        FA_ENTRY_SIZE * header->major_sample_count, fa_entry_count);
+    /* Make the buffer pool large enough to store the largest of the input
+     * fields. We can confidently say this is from undecimated data  */
+    size_t max_size = 0;
+    for (unsigned int id = 0; id < header->archive_field_count; id ++)
+        if (archive_field_size(id) > max_size)
+            max_size = archive_field_size(id);
+    size_t fa_buf = max_size * header->major_sample_count;
+
+    initialise_buffer_pool(fa_buf, fa_field_count);
 }

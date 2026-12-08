@@ -114,6 +114,13 @@ static unsigned int current_buffer; // Index of buffer currently receiving data
 static unsigned int fa_offset;     // Current sample count into current block
 static unsigned int d_offset;      // Current decimated sample count
 
+/* Byte offset per sample of archive field */
+size_t archive_field_offset(unsigned int id) { return masked_offset_list[id]; }
+/* Size in bytes of archive field  */
+size_t archive_field_size(unsigned int id)
+{
+    return fa_field_list[unmask_id(id)].size;
+}
 
 /* Two helper routines for converting sample number (within a major block) and
  * bpm id (as an index into the archive mask) into offsets into a major block
@@ -859,8 +866,9 @@ static void initialise_input_offset_list(void)
 
 static error__t initialise_packet_lists(void)
 {
+    const char *cFormatted_packet = header->packet_string;
     error__t error = parse_formatted_packet(
-        (const char **)&header->packet_string, &fa_field_list,
+        &cFormatted_packet, &fa_field_list,
         &fa_field_count, &fa_entry_count);
     if (error)
         return error;
