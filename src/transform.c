@@ -209,22 +209,41 @@ static void initialise_io_buffer(void)
 /* To make reading of individual BPMs more efficient (the usual usage) we
  * transpose frames into individual BPMs  */
 
+
+// Having a compile-time size reduces the number of libc calls
+#define COPY_COLUMN_N(N)                                                \
+    for (unsigned int b = 0; b < batch_size; b++)                       \
+        memcpy(dest + (size_t) b * (N), line_batch[b] + src_offset, (N));
+
+#define CASE_SINGLE_COPY(N) \
+    case (N): COPY_COLUMN_N(N); break;
+
 /* Transpose a block of lines into an input block */
 void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t column_offset)
 {
-    size_t src_offset = 0;
-    size_t row_start = 0;
     for (unsigned int field_id = 0; field_id < fa_field_count; field_id++)
     {
-        size_t size = fa_field_list[field_id].size;
-        uint8_t *dst = output + row_start + column_offset * size;
-        for (unsigned int b = 0; b < batch_size; b++)
-            memcpy(dst + b * size, line_batch[b] + src_offset, size);
+        size_t size       = fa_field_list[field_id].size;
+        size_t src_offset = input_field_offset[field_id];
+        uint8_t *dest     = output + src_offset * input_line_count +
+            column_offset * size;
 
-        src_offset += size;
-        row_start += size * input_line_count;
+        switch (size) {
+            // CASE_COPY(0);  // Reserved for bit fields
+            CASE_SINGLE_COPY(1);
+            CASE_SINGLE_COPY(2);
+            CASE_SINGLE_COPY(3);
+            CASE_SINGLE_COPY(4);
+            CASE_SINGLE_COPY(5);
+            CASE_SINGLE_COPY(6);
+            CASE_SINGLE_COPY(7);
+            CASE_SINGLE_COPY(8);
+        default:
+            for (unsigned int b = 0; b < batch_size; b++)
+                memcpy(dest + b * size, line_batch[b] + src_offset, size);
+        }
     }
 }
 
@@ -242,7 +261,6 @@ static void insert_transposed_block(const uint8_t *input_block)
         memcpy(fa_block(id), input_block + row_offset, row_size);
     }
 }
-
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */

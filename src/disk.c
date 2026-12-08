@@ -219,7 +219,6 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
 
-    log_message("FA entry count: %u", header->fa_entry_count);
     unsigned int archive_mask_count =
         count_mask_bits(&header->archive_mask, header->fa_entry_count);
     return
