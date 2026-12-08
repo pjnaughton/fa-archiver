@@ -118,8 +118,8 @@ static unsigned int d_offset;      // Current decimated sample count
  * for both FA and D data. */
 static inline size_t fa_data_offset(unsigned int id)
 {
-    size_t offset = masked_offset_list[id] * header->major_sample_count
-              + (size_t) fa_offset * fa_field_list[unmask_id(id)].size;
+    size_t offset = masked_offset_list[id] * header->major_sample_count +
+        (size_t) fa_offset * fa_field_list[unmask_id(id)].size;
 
     ASSERT_OK(offset < header->major_block_size);
     return offset;
@@ -221,20 +221,17 @@ void transpose_batch(
 
 /* Inserts a single input block of FA sniffer frames to the major block.
  * Each BPM is written to its own output block. */
-static error__t insert_transposed_block(const uint8_t *input_block)
+static void insert_transposed_block(const uint8_t *input_block)
 {
     // The data is already transposed so each line corresponds to the same fa
     // entry
-    error__t error = ERROR_OK;
-    for (unsigned int id = 0; !error  &&  id < header->archive_field_count; id ++)
+    for (unsigned int id = 0; id < header->archive_field_count; id ++)
     {
         size_t row_size =
             fa_field_list[unmask_id(id)].size * (size_t) input_line_count;
         size_t row_offset = input_field_offset[unmask_id(id)] * input_line_count;
         memcpy(fa_block(id), input_block + row_offset, row_size);
     }
-
-    return error;
 }
 
 
@@ -414,10 +411,9 @@ static void decimate_row(
 }
 
 
-static error__t decimate_block(const uint8_t *input_block)
+static void decimate_block(const uint8_t *input_block)
 {
-    error__t error = ERROR_OK;
-    for (unsigned int id = 0; !error  &&  id < header->archive_field_count; id ++)
+    for (unsigned int id = 0; id < header->archive_field_count; id ++)
     {
         unsigned int field_id = unmask_id(id);
         size_t row_offset =
@@ -426,7 +422,6 @@ static error__t decimate_block(const uint8_t *input_block)
             fa_field_list[field_id].size, d_block(id),
             &double_accumulators[id]);
     }
-    return error;
 }
 
 
@@ -815,37 +810,32 @@ const struct decimated_data *get_dd_area(void)
 
 void process_block(const uint8_t *input_block, uint64_t timestamp)
 {
-    error__t error = ERROR_OK;
     if (input_block)
     {
         // dump_binary(stdout, input_block, header->input_block_size);
         index_minor_block(input_block, timestamp);
-        error =
-            insert_transposed_block(input_block)  ?:
-            decimate_block(input_block);
-        if (!error)
-        {
-            bool must_write = advance_block();
-            unsigned int decimation = 1U << (
-                header->first_decimation_log2 + header->second_decimation_log2);
-            if ((fa_offset & (decimation - 1)) == 0)
-                double_decimate_block();
+        insert_transposed_block(input_block);
+        decimate_block(input_block);
+        bool must_write = advance_block();
+        unsigned int decimation = 1U << (
+            header->first_decimation_log2 + header->second_decimation_log2);
+        if ((fa_offset & (decimation - 1)) == 0)
+            double_decimate_block();
 
-            if (must_write)
+        if (must_write)
+        {
+            WITH_MUTEX(transform_mutex)
             {
-                WITH_MUTEX(transform_mutex)
-                {
-                    // dump_binary(stdout, buffers[current_buffer], header->major_block_size);
-                    log_message("Block Written");
-                    write_major_block();
-                    advance_index();
-                }
-                schedule_dd_mlock(dd_offset, header->dd_total_count);
+                // dump_binary(stdout, buffers[current_buffer], header->major_block_size);
+                log_message("Block Written");
+                write_major_block();
+                advance_index();
             }
+            schedule_dd_mlock(dd_offset, header->dd_total_count);
         }
     }
 
-    if (error_report(error) || !input_block)
+    if (!input_block)
     {
         /* If we see a gap in the block or encounteran error then discard all
          * the work we've done so far. */
