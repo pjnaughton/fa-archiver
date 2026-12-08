@@ -34,7 +34,7 @@ struct fa_entry { int32_t x, y; };
  * depending on the configured value of fa_entry_count (can be 256/512/1024). */
 #define FA_ENTRY_SIZE   (sizeof(struct fa_entry))
 
-#define MAX_FA_ENTRY_COUNT          1024    // 10 bit FA ID in protocol
+// #define MAX_FA_ENTRY_COUNT          1024    // 10 bit FA ID in protocol
 
 /* Type for an entire row representing a single FA frame.  Actual size will
  * depend on configuration. */
