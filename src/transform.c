@@ -100,6 +100,8 @@ static size_t *input_field_offset;
 static size_t *masked_offset_list;
 // Total number of fields in an input line
 static unsigned int fa_field_count;
+// Total number of entries in an input line
+static unsigned int fa_entry_count;
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -116,17 +118,17 @@ static unsigned int d_offset;      // Current decimated sample count
 /* Two helper routines for converting sample number (within a major block) and
  * bpm id (as an index into the archive mask) into offsets into a major block
  * for both FA and D data. */
-static inline size_t fa_data_offset(unsigned int id)
+size_t fa_data_offset(unsigned int sample, unsigned int id)
 {
     size_t offset = masked_offset_list[id] * header->major_sample_count +
-        (size_t) fa_offset * fa_field_list[unmask_id(id)].size;
+        (size_t) sample * fa_field_list[unmask_id(id)].size;
 
     ASSERT_OK(offset < header->major_block_size);
     return offset;
 }
 
 
-static size_t d_data_offset(unsigned int sample, unsigned int id)
+size_t d_data_offset(unsigned int sample, unsigned int id)
 {
 
     size_t fa_area_size = (size_t)
@@ -141,7 +143,7 @@ static size_t d_data_offset(unsigned int sample, unsigned int id)
 
 static inline uint8_t *fa_block(unsigned int masked_id)
 {
-    return buffers[current_buffer] + fa_data_offset(masked_id);
+    return buffers[current_buffer] + fa_data_offset(fa_offset, masked_id);
 }
 
 static inline struct decimated_data *d_block(unsigned int masked_id)
@@ -225,7 +227,7 @@ static void insert_transposed_block(const uint8_t *input_block)
 {
     // The data is already transposed so each line corresponds to the same fa
     // entry
-    for (unsigned int id = 0; id < header->archive_field_count; id ++)
+    for (unsigned int id = 0; id < fa_field_count; id ++)
     {
         size_t row_size =
             fa_field_list[unmask_id(id)].size * (size_t) input_line_count;
@@ -812,7 +814,6 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
 {
     if (input_block)
     {
-        // dump_binary(stdout, input_block, header->input_block_size);
         index_minor_block(input_block, timestamp);
         insert_transposed_block(input_block);
         decimate_block(input_block);
@@ -826,8 +827,6 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
         {
             WITH_MUTEX(transform_mutex)
             {
-                // dump_binary(stdout, buffers[current_buffer], header->major_block_size);
-                log_message("Block Written");
                 write_major_block();
                 advance_index();
             }
@@ -858,36 +857,38 @@ static void initialise_input_offset_list(void)
 }
 
 
-static void initialise_packet_lists(unsigned int fa_entry_count)
+static error__t initialise_packet_lists(void)
 {
+    error__t error = parse_formatted_packet(
+        (const char **)&header->packet_string, &fa_field_list,
+        &fa_field_count, &fa_entry_count);
+    if (error)
+        return error;
     initialise_capture_mask(header->packet_string, &header->archive_mask,
         fa_entry_count, fa_field_count);
     initialise_offset_list(fa_field_list, &header->archive_mask,
         header->archive_field_count, &masked_offset_list);
     initialise_input_offset_list();
+    return error;
 }
 
 
-void initialise_transform(
+error__t initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
-    struct decimated_data *dd_area_, unsigned int events_fa_id_,
-    struct fa_field *fa_field_list_, unsigned int fa_field_count_,
-    unsigned int fa_entry_count)
+    struct decimated_data *dd_area_, unsigned int events_fa_id_)
 {
     header = header_;
     data_index = data_index_;
     dd_area = dd_area_;
     events_fa_id = events_fa_id_;
 
-    fa_field_count = fa_field_count_;
-    fa_field_list  = fa_field_list_;
-
     input_line_count = header->input_block_size / header->input_line_size;
     input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);
-    initialise_packet_lists(fa_entry_count);
-    initialise_double_decimation();
-    initialise_io_buffer();
-    initialise_index();
+    return
+        initialise_packet_lists()  ?:
+        DO(initialise_double_decimation();
+            initialise_io_buffer();
+            initialise_index());
 }

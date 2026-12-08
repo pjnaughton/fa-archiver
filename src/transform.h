@@ -62,15 +62,16 @@ const struct data_index *_const read_index(unsigned int ix);
  * constant header fields. */
 const struct disk_header *_const get_header(void);
 
+size_t fa_data_offset(unsigned int sample, unsigned int id);
+size_t d_data_offset(unsigned int sample, unsigned int id);
+
 void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t column_offset);
 
-void initialise_transform(
+error__t initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
-    struct decimated_data *dd_area_, unsigned int events_fa_id_,
-    struct fa_field *fa_field_list_, unsigned int fa_field_count_,
-    unsigned int fa_entry_count);
+    struct decimated_data *dd_area_, unsigned int events_fa_id_);
 // !!!!!!
 // Not right.  Returns DD data area.
 const struct decimated_data *_const get_dd_area(void);

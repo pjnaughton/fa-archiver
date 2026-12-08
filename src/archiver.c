@@ -374,25 +374,22 @@ int main(int argc, char **argv)
     uint32_t input_block_size;
     struct buffer *fa_block_buffer;
     struct buffer *decimated_buffer = NULL;
-    struct fa_field *fa_fields = NULL;
-    unsigned int fa_field_count = 0;
-    size_t input_line_size = 0;
     pthread_t exit_thread;
 
     error__t error =
         process_args(argc, argv)  ?:
         initialise_disk_writer(
-            output_filename, &input_block_size, events_fa_id, &fa_fields, &fa_field_count)  ?:
+            output_filename, &input_block_size, events_fa_id)  ?:
         create_buffer(&fa_block_buffer, input_block_size, buffer_blocks)  ?:
         TEST_OK_(
-            events_fa_id == (unsigned int) -1 || events_fa_id < fa_field_count,
+            events_fa_id ==
+            (unsigned int) -1 || events_fa_id < get_header()->fa_field_count,
             "Event id out of range")  ?:
         IF(decimation_config,
             initialise_decimation(
                 decimation_config, fa_block_buffer, &decimated_buffer,
                 events_fa_id))  ?:
-        DO(input_line_size = get_input_line_size(fa_fields, fa_field_count))  ?:
-        initialise_sniffer(fa_block_buffer, input_line_size) ?:
+        initialise_sniffer(fa_block_buffer, get_header()->input_line_size) ?:
         initialise_server(
             fa_block_buffer, decimated_buffer, events_fa_id, server_name,
             server_bind_address, server_socket, extra_commands, reuseaddr)  ?:

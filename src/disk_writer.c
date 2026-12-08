@@ -83,8 +83,7 @@ struct decimated_data **mlock_array;
  * regions directly into memory.  Returns the configured input block size and
  * number of FA ids per capture frame. */
 error__t initialise_disk_writer(
-    const char *out_file, uint32_t *input_block_size, unsigned int events_fa_id,
-    struct fa_field **fa_field_list, unsigned int *fa_field_count)
+    const char *out_file, uint32_t *input_block_size, unsigned int events_fa_id)
 {
     uint64_t disk_size;
     page_size = (size_t) sysconf(_SC_PAGESIZE);
@@ -104,25 +103,18 @@ error__t initialise_disk_writer(
         get_filesize(disk_fd, &disk_size)  ?:
         validate_header(header, disk_size);
 
-
     if (error)
         return error;
 
     *input_block_size = header->input_block_size;
-    const char *packet_string = header->packet_string;
-    unsigned int fa_entry_count = 0;
     return
-        parse_formatted_packet(&packet_string,
-            fa_field_list, fa_field_count, &fa_entry_count)  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
         TEST_IO(dd_data = mmap(NULL, (size_t) header->dd_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->dd_data_start))  ?:
-        DO(initialise_transform(
-            header, data_index, dd_data, events_fa_id,
-            *fa_field_list, *fa_field_count, fa_entry_count));
+        initialise_transform(header, data_index, dd_data, events_fa_id);
 }
 
 static void close_disk(void)
