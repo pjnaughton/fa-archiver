@@ -33,10 +33,6 @@
 void process_block(const uint8_t *read_block, uint64_t timestamp);
 
 
-/* Byte offset per sample of archive field 'id' */
-size_t archive_field_offset(unsigned int id);
-/* Size in bytes of archive field 'id'. */
-size_t archive_field_size(unsigned int id);
 /* Interlocked access. */
 
 /* Returns timestamp corresponding to index block containing or nearest to the
@@ -73,7 +69,7 @@ void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t column_offset);
 
-error__t initialise_transform(
+void initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
     struct decimated_data *dd_area_, unsigned int events_fa_id_);
 // !!!!!!

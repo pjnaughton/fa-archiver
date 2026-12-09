@@ -19,9 +19,9 @@
 #include "locking.h"
 #include "buffered_file.h"
 
-#include "packet_config.h"
+#include "layout.h"
 #include "archiver.h"
-#include "mask.h"
+
 #include "buffer.h"
 #include "reader.h"
 #include "disk.h"
@@ -35,7 +35,7 @@
 #include "socket_server.h"
 
 /* String used to report protocol version in response to CV command. */
-#define PROTOCOL_VERSION    "1.1"
+#define PROTOCOL_VERSION    "2"
 
 #define MAX_LINE_SIZE 256
 
@@ -334,6 +334,7 @@ static error__t process_debug_command(
  *  M   Returns configured capture mask
  *  C   Returns live decimation factor if available
  *  K   Returns FA sample count
+ *  P   Returns the sizes for every field
  *  S   Returns detailed sniffer status.  The numbers returned are:
  *          hardware link status        1 => ok, 2, 3 => link fault
  *          link partner                or 1023 if no connection
@@ -395,7 +396,18 @@ static error__t process_command(
                     bf_write_formatted_string(file,
                         "%u\n", get_decimation_factor()));
                 break;
+            case 's':
+                // Return input size
+                ASSERT_OK(0);
+                break;
             case 'S':
+                // Return Major size
+                ASSERT_OK(0);
+                break;
+            case 'P':
+                ASSERT_OK(0);
+                break;
+            case 'O':
                 error = write_status(file);
                 break;
             case 'I':

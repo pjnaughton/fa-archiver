@@ -48,8 +48,7 @@
 #include "parse.h"
 #include "buffered_file.h"
 
-#include "mask.h"
-#include "packet_config.h"
+#include "layout.h"
 
 #include "disk.h"
 
@@ -68,7 +67,7 @@ static const char *file_name;
 static bool file_size_given = false;
 static uint64_t file_size;
 static struct filter_mask archive_mask;
-static uint32_t input_block_size = 512 * K;
+static uint32_t input_sample_count = 256;
 static uint32_t major_sample_count = 65536;
 static uint32_t first_decimation = 64;
 static uint32_t second_decimation = 256;
@@ -79,8 +78,8 @@ static uint32_t fa_field_count = 0;
 static uint32_t fa_entry_count = 0;
 static double timestamp_iir = 0.1;
 static char *formatted_packet = NULL;
-static struct fa_field *field_list = NULL;
-size_t *fa_offset_list = NULL;
+
+static const struct layouts* layouts = NULL;
 
 /* Options for read only operation. */
 static bool read_only = false;
@@ -107,8 +106,8 @@ static void usage(const char *argv0)
 "The following options can be given:\n"
 "   -s:  Specify size of file.  The file will be resized to the given size\n"
 "        all disk blocks allocated.  Optional if the file already exists.\n"
-"   -I:  Specify input block size for reads from FA sniffer device.  The\n"
-"        default value is %"PRIu32" bytes.\n"
+"   -I:  Specify number of samples in an input block. The default value is\n"
+"        %"PRIu32" bytes.\n"
 "   -M:  Specify number of samples in a single capture to disk.  The default\n"
 "        value is %"PRIu32".\n"
 "   -d:  Specify first decimation factor.  The default value is %"PRIu32".\n"
@@ -133,7 +132,7 @@ static void usage(const char *argv0)
 "        archive but can produce inconsistent results over write boundary.\n"
 "   -t   Show timestamps in human readable form.\n"
         , argv0, argv0,
-        input_block_size, major_sample_count,
+        input_sample_count, major_sample_count,
         first_decimation, second_decimation,
         sample_frequency, timestamp_iir);
 }
@@ -169,14 +168,8 @@ static error__t parse_size64(const char *string, uint64_t *result)
 
 static error__t parse_packet(const char *config_file)
 {
-    error__t error = parse_raw_packet(config_file, &formatted_packet);
-    if (!error)
-    {
-        const char *pFormatted_packet = formatted_packet;
-        parse_formatted_packet(
-            &pFormatted_packet, &field_list, &fa_field_count, &fa_entry_count);
-    }
-    return error;
+    return parse_raw_packet(
+        config_file, &formatted_packet, &fa_field_count);
 }
 
 /* ************************************************************************* */
@@ -197,8 +190,8 @@ static error__t process_opts(int *argc, char *const *argv[])
                 break;
             case 'I':
                 error = ERROR_EXTEND(
-                    parse_size32(optarg, &input_block_size),
-                    "input block size");
+                    parse_size32(optarg, &input_sample_count),
+                    "input sample count");
                 break;
             case 'M':
                 error = ERROR_EXTEND(DO_PARSE(
@@ -289,14 +282,21 @@ static error__t process_args(int argc, char *const argv[])
             DO(file_name = argv[0]);
     else
     {
+        const char *cFormatted_packet;
         return
             process_opts(&argc, &argv)  ?:
             TEST_OK_(argc == 3, "Wrong number of arguments")  ?:
-            ERROR_EXTEND(parse_packet(argv[0]), "Packet config")  ?:
+            ERROR_EXTEND(
+                parse_raw_packet(argv[0], &formatted_packet, &fa_field_count),
+                "Packet config")  ?:
             ERROR_EXTEND(DO_PARSE(
-                parse_mask, argv[1], fa_entry_count, &archive_mask),
+                parse_mask, argv[1], fa_field_count, &archive_mask),
                 "Capture mask") ?:
-            DO(file_name = argv[2]);
+            DO(file_name = argv[2])  ?:
+            DO(cFormatted_packet = formatted_packet)  ?:
+            initialise_layouts(&cFormatted_packet, archive_mask,
+                fa_field_count, input_sample_count, major_sample_count)  ?:
+            DO(layouts = get_layouts());
     }
 }
 
@@ -323,28 +323,23 @@ static error__t reset_index(int file_fd, size_t index_data_size)
     return error;
 }
 
-static error__t prepare_new_header(
-    struct disk_header *header, unsigned int archived_line_size)
+static error__t prepare_new_header(struct disk_header *header)
 {
     return
         initialise_header(header,
-            &archive_mask, field_list, file_size,
-            input_block_size, major_sample_count,
-            first_decimation, second_decimation, sample_frequency,
-            timestamp_iir, fa_field_count, fa_entry_count,
-            archived_line_size, formatted_packet)  ?:
+            formatted_packet, layouts, file_size, first_decimation,
+            second_decimation, sample_frequency, timestamp_iir)  ?:
         DO(print_header(stdout, header));
 }
 
-static error__t write_new_header(
-    int file_fd, size_t *written, unsigned int archived_line_size)
+static error__t write_new_header(int file_fd, size_t *written)
 {
     struct disk_header *header;
     ssize_t _written;
     error__t error =
         TEST_OK(header = valloc(DISK_HEADER_SIZE))  ?:
         DO(memset(header, 0, DISK_HEADER_SIZE))  ?:
-        prepare_new_header(header, archived_line_size)  ?:
+        prepare_new_header(header)  ?:
         TEST_IO(lseek(file_fd, 0, SEEK_SET))  ?:
         DO(_written = write(file_fd, header, DISK_HEADER_SIZE))  ?:
         TEST_OK(_written == DISK_HEADER_SIZE) ?:
@@ -478,7 +473,7 @@ static error__t prepare_read_only(void)
 
 
 /* Prepare dummy header and report what would be written. */
-static error__t prepare_dry_run(unsigned int archived_line_size)
+static error__t prepare_dry_run(void)
 {
     int file_fd;
     struct disk_header header = {};
@@ -490,13 +485,13 @@ static error__t prepare_dry_run(unsigned int archived_line_size)
                 get_filesize(file_fd, &file_size),
 
                 TEST_IO(close(file_fd))))  ?:
-        prepare_new_header(&header, archived_line_size);
+        prepare_new_header(&header);
 }
 
 
 /* Actually do the work of creating a header and initialising the data store (if
  * required). */
-static error__t prepare_create(unsigned int archived_line_size)
+static error__t prepare_create(void)
 {
     int file_fd;
     int open_flags =
@@ -510,7 +505,7 @@ static error__t prepare_create(unsigned int archived_line_size)
             lock_archive(file_fd)  ?:
             IF(!file_size_given,
                 get_filesize(file_fd, &file_size))  ?:
-            write_new_header(file_fd, &written, archived_line_size)  ?:
+            write_new_header(file_fd, &written)  ?:
             IF(file_size_given,
                 IF_ELSE(quiet_allocate,
                     /* posix_fallocate is marginally faster but shows no sign of
@@ -535,23 +530,13 @@ int main(int argc, char **argv)
        error = prepare_read_only();
     else
     {
-        initialise_capture_mask(
-            formatted_packet, &archive_mask, fa_entry_count, fa_field_count);
-        unsigned int masked_count = total_masked_fields();
-        error = initialise_offset_list(
-            field_list, &archive_mask, masked_count, &fa_offset_list);
-        unsigned int max_field_offset = (unsigned int)
-            masked_line_size(field_list, fa_offset_list, masked_count);
         if (!error)
-        {
             if (dry_run)
                 error =
-                    prepare_dry_run(max_field_offset);
+                    prepare_dry_run();
             else
                 error =
-                    prepare_create(max_field_offset);
-        }
-
+                    prepare_create();
     }
     return error_report(error) ? 2 : 0;
 }

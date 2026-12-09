@@ -46,8 +46,8 @@
 #include "parse.h"
 #include "locking.h"
 
-#include "packet_config.h"
-#include "mask.h"
+#include "layout.h"
+
 #include "buffer.h"
 #include "disk.h"
 #include "transform.h"
@@ -66,6 +66,7 @@
  * archive file. */
 static const char *archive_filename;
 static unsigned int fa_field_count;         // Read from header at startup
+static const struct layouts *layouts = NULL;
 
 
 
@@ -75,8 +76,8 @@ static unsigned int fa_field_count;         // Read from header at startup
 
 struct iter_mask {
     unsigned int count;
-    uint16_t index[MAX_FA_FIELD_COUNT];
-    uint8_t size[MAX_FA_FIELD_COUNT];
+    struct masked_id index[MAX_FA_FIELD_COUNT];   // position in the archive
+    unsigned int size[MAX_FA_FIELD_COUNT];        // bytes per sample
 };
 
 
@@ -88,7 +89,7 @@ struct reader {
      *  id              FA id to read
      *  *buffer         Data written here, must be correct size */
     error__t (*read_block)(
-        int archive, unsigned int block, unsigned int id, void *buffer);
+        int archive, unsigned int block, struct masked_id id, void *buffer);
     /* Writes the given lines from a list of buffers to an output buffer:
      *  line_count      Number of samples to be written
      *  field_count     Number of FA ids per sample
@@ -108,11 +109,11 @@ struct reader {
 };
 
 
-/* Converts an external mask into indexes into the archive. */
 static error__t mask_to_archive(
     const struct filter_mask *mask, struct iter_mask *iter)
 {
     const struct disk_header *header = get_header();
+    const struct masked_layout major_layout = layouts->major_layout;
     unsigned int ix = 0;
     unsigned int n = 0;
     error__t error = ERROR_OK;
@@ -122,9 +123,13 @@ static error__t mask_to_archive(
         {
             error = TEST_OK_(test_mask_bit(&header->archive_mask, i),
                 "BPM %d not in archive", i);
-            iter->index[n] = (uint16_t) ix;
-            iter->size[n] = (uint8_t) archive_field_size(ix);
-            n += 1;
+            if (!error)
+            {
+                iter->index[n] = (struct masked_id) { ix };
+                iter->size[n]  = (unsigned int)
+                    masked_size(&major_layout, iter->index[n]);
+                n += 1;
+            }
         }
         if (test_mask_bit(&header->archive_mask, i))
             ix += 1;
@@ -551,14 +556,16 @@ static struct reader dd_reader;
 
 
 static error__t read_fa_block(
-    int archive, unsigned int major_block, unsigned int id, void *block)
+    int archive, unsigned int major_block, struct masked_id id, void *block)
 {
+    const struct masked_layout major_layout = layouts->major_layout;
     const struct disk_header *header = get_header();
-    size_t fa_block_size = archive_field_size(id) * header->major_sample_count;
+    size_t fa_block_size =
+        masked_size(&major_layout, id) * major_layout.layout.field_count;
     off64_t offset = (off64_t) (
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
-        (uint64_t) archive_field_offset(id) * header->major_sample_count);
+        masked_row(&major_layout, id));
     ssize_t bytes_read = 0;
 
     return
@@ -570,18 +577,19 @@ static error__t read_fa_block(
 
 
 static error__t read_d_block(
-    int archive, unsigned int major_block, unsigned int id, void *block)
+    int archive, unsigned int major_block, struct masked_id id, void *block)
 {
+    const struct masked_layout major_layout = layouts->major_layout;
     const struct disk_header *header = get_header();
-    size_t fa_area_size =
-        (size_t) header->major_sample_count * header->archive_row_size;
+    size_t fa_area_size = major_layout.layout.block_size;
+
     size_t d_block_size =
         sizeof(struct decimated_data) * header->d_sample_count;
     off64_t offset = (off64_t) (
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
         fa_area_size +
-        d_block_size * id);
+        d_block_size * id.id);
     ssize_t bytes_read = 0;
     return
         DO(request_read())  ?:
@@ -592,11 +600,11 @@ static error__t read_d_block(
 
 
 static error__t read_dd_block(
-    int archive, unsigned int major_block, unsigned int id, void *block)
+    int archive, unsigned int major_block, struct masked_id id, void *block)
 {
     const struct disk_header *header = get_header();
     size_t offset =
-        header->dd_total_count * id +
+        header->dd_total_count * id.id +
         dd_reader.samples_per_fa_block * major_block;
 
     const struct decimated_data *dd_area = get_dd_area();
@@ -625,7 +633,6 @@ static void fa_write_lines(
         offset += 1;
     }
 }
-
 
 static void d_write_lines(
     unsigned int line_count, const struct iter_mask *iter,
@@ -837,12 +844,17 @@ void initialise_reader(const char *archive)
         header->first_decimation_log2 + header->second_decimation_log2;
     dd_reader.samples_per_fa_block  = header->dd_sample_count;
 
+    layouts = get_layouts();
+    const struct masked_layout major_layout = layouts->major_layout;
     /* Make the buffer pool large enough to store the largest of the input
      * fields. We can confidently say this is from undecimated data  */
     size_t max_size = 0;
     for (unsigned int id = 0; id < header->archive_field_count; id ++)
-        if (archive_field_size(id) > max_size)
-            max_size = archive_field_size(id);
+    {
+        struct masked_id masked_id = { id };
+        size_t new_size = masked_size(&major_layout, masked_id);
+        max_size = max_size > new_size ? max_size : new_size;
+    }
     size_t fa_buf = max_size * header->major_sample_count;
 
     initialise_buffer_pool(fa_buf, fa_field_count);

@@ -45,7 +45,7 @@
 #include "buffered_file.h"
 
 #include "fa_sniffer.h"
-#include "mask.h"
+
 #include "buffer.h"
 #include "matlab.h"
 #include "sniffer.h"

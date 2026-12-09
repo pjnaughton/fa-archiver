@@ -26,9 +26,10 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
 
+#include "layout.h"
 #include "buffer.h"
-#include "packet_config.h"
 #include "sniffer.h"
 #include "network.h"
 #include "transform.h"
@@ -215,11 +216,11 @@ static void decode_block(
             (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl * 4);
         size_t udp_payload_size = ntohs(udp_packet->len) - sizeof(*udp_packet);
         if (!error_report(TEST_OK_(
-            udp_payload_size == input_line_size,
+            udp_payload_size == input_line_size + 1030,
             "Malformed Packet. Expected length %zu bytes received %zu)",
             input_line_size, udp_payload_size)))
         {
-            batch[batch_count++] = (const uint8_t *)(udp_packet + 1);
+            batch[batch_count++] = (const uint8_t *)(udp_packet + 1) + 1030;
             *lines_read += 1;
             if (batch_count == BATCH)
             {

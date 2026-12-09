@@ -17,8 +17,9 @@
 #include "common.h"
 #include "error.h"
 #include "parse.h"
+#include "buffered_file.h"
 
-#include "packet_config.h"
+#include "layout.h"
 #include "buffer.h"
 #include "sniffer.h"
 #include "network.h"

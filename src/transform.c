@@ -44,11 +44,10 @@
 #include "error.h"
 #include "buffered_file.h"
 
+#include "layout.h"
 #include "buffer.h"
 #include "sniffer.h"
-#include "packet_config.h"
 #include "network.h"
-#include "mask.h"
 #include "disk_writer.h"
 #include "locking.h"
 #include "disk.h"
@@ -91,18 +90,7 @@ static unsigned int input_decimation_count;
 static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t page_size;    // 4096
 
-
-// Contains information of the individual fields in an input line.
-static struct fa_field *fa_field_list;
-// Contains the bytes offset for each file in an input line
-static size_t *input_field_offset;
-// Contains the byte offset of the masked fields ignoring non-masked fields
-static size_t *masked_offset_list;
-// Total number of fields in an input line
-static unsigned int fa_field_count;
-// Total number of entries in an input line
-static unsigned int fa_entry_count;
-
+static const struct layouts *layouts;
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Buffered IO support. */
@@ -114,26 +102,9 @@ static unsigned int current_buffer; // Index of buffer currently receiving data
 static unsigned int fa_offset;     // Current sample count into current block
 static unsigned int d_offset;      // Current decimated sample count
 
-/* Byte offset per sample of archive field */
-size_t archive_field_offset(unsigned int id) { return masked_offset_list[id]; }
-/* Size in bytes of archive field  */
-size_t archive_field_size(unsigned int id)
-{
-    return fa_field_list[unmask_id(id)].size;
-}
-
 /* Two helper routines for converting sample number (within a major block) and
  * bpm id (as an index into the archive mask) into offsets into a major block
  * for both FA and D data. */
-size_t fa_data_offset(unsigned int sample, unsigned int id)
-{
-    size_t offset = masked_offset_list[id] * header->major_sample_count +
-        (size_t) sample * fa_field_list[unmask_id(id)].size;
-
-    ASSERT_OK(offset < header->major_block_size);
-    return offset;
-}
-
 
 size_t d_data_offset(unsigned int sample, unsigned int id)
 {
@@ -148,9 +119,10 @@ size_t d_data_offset(unsigned int sample, unsigned int id)
     return offset;
 }
 
-static inline uint8_t *fa_block(unsigned int masked_id)
+static inline uint8_t *fa_block(struct masked_id id)
 {
-    return buffers[current_buffer] + fa_data_offset(fa_offset, masked_id);
+    return buffers[current_buffer] +
+        masked_offset(&layouts->major_layout, id, fa_offset);
 }
 
 static inline struct decimated_data *d_block(unsigned int masked_id)
@@ -223,12 +195,15 @@ void transpose_batch(
     const uint8_t *const line_batch[], uint8_t *output,
     unsigned int batch_size, size_t column_offset)
 {
-    for (unsigned int field_id = 0; field_id < fa_field_count; field_id++)
+    const struct input_layout input_layout = layouts->input_layout;
+    for (unsigned int id = 0;
+        id < input_layout.layout.field_count; id++)
     {
-        size_t size       = fa_field_list[field_id].size;
-        size_t src_offset = input_field_offset[field_id];
-        uint8_t *dest     = output + src_offset * input_line_count +
-            column_offset * size;
+        struct input_id input_id = { id };
+        size_t size       = input_size(&input_layout, input_id);
+        size_t src_offset = input_layout.layout.field_offset[id];
+        uint8_t *dest     = output +
+            input_offset(&input_layout, input_id, column_offset);
 
         switch (size) {
             // CASE_COPY(0);  // Reserved for bit fields
@@ -253,12 +228,19 @@ static void insert_transposed_block(const uint8_t *input_block)
 {
     // The data is already transposed so each line corresponds to the same fa
     // entry
-    for (unsigned int id = 0; id < fa_field_count; id ++)
+    const struct masked_layout fa_major_layout = layouts->major_layout;
+    const struct input_layout input_layout = layouts->input_layout;
+
+    for (unsigned int id = 0;
+        id < input_layout.layout.field_count; id ++)
     {
+        struct masked_id masked_id = { id };
+        struct input_id input_id = masked_source(&fa_major_layout, masked_id);
         size_t row_size =
-            fa_field_list[unmask_id(id)].size * (size_t) input_line_count;
-        size_t row_offset = input_field_offset[unmask_id(id)] * input_line_count;
-        memcpy(fa_block(id), input_block + row_offset, row_size);
+            masked_size(&fa_major_layout, masked_id) * input_line_count;
+
+        memcpy(fa_block(masked_id),
+            input_block + input_offset(&input_layout, input_id, 0), row_size);
     }
 }
 
@@ -421,12 +403,12 @@ static void decimate_segment(
 
 
 static void decimate_row(
-    unsigned int id, const uint8_t *input, size_t field_size,
+    struct input_id id, const uint8_t *input, size_t field_size,
     struct decimated_data *output, struct fa_accum *double_accums)
 {
     for (unsigned int i = 0; i < input_decimation_count; i ++)
     {
-        if (unlikely(id == events_fa_id))
+        if (unlikely(id.id == events_fa_id))
             decimate_events(input, output,
                 double_accums, header->first_decimation_log2, field_size);
         else
@@ -440,13 +422,15 @@ static void decimate_row(
 
 static void decimate_block(const uint8_t *input_block)
 {
+    const struct masked_layout fa_major_layout = layouts->major_layout;
+    const struct input_layout input_layout = layouts->input_layout;
     for (unsigned int id = 0; id < header->archive_field_count; id ++)
     {
-        unsigned int field_id = unmask_id(id);
-        size_t row_offset =
-            input_field_offset[field_id] * (size_t) input_line_count;
-        decimate_row(field_id, input_block + row_offset,
-            fa_field_list[field_id].size, d_block(id),
+        struct masked_id masked_id = { id };
+        struct input_id input_id = masked_source(&fa_major_layout, masked_id);
+        decimate_row(input_id,
+            input_block + input_offset(&input_layout, input_id, 0),
+            input_size(&input_layout, input_id), d_block(id),
             &double_accumulators[id]);
     }
 }
@@ -870,36 +854,7 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
 }
 
 
-static void initialise_input_offset_list(void)
-{
-    input_field_offset= malloc(fa_field_count * sizeof(size_t));
-    size_t sum = 0;
-    for (unsigned int i = 0; i < fa_field_count; i++)
-    {
-        input_field_offset[i] = sum;
-        sum += fa_field_list[i].size;
-    }
-}
-
-
-static error__t initialise_packet_lists(void)
-{
-    const char *cFormatted_packet = header->packet_string;
-    error__t error = parse_formatted_packet(
-        &cFormatted_packet, &fa_field_list,
-        &fa_field_count, &fa_entry_count);
-    if (error)
-        return error;
-    initialise_capture_mask(header->packet_string, &header->archive_mask,
-        fa_entry_count, fa_field_count);
-    initialise_offset_list(fa_field_list, &header->archive_mask,
-        header->archive_field_count, &masked_offset_list);
-    initialise_input_offset_list();
-    return error;
-}
-
-
-error__t initialise_transform(
+void initialise_transform(
     struct disk_header *header_, struct data_index *data_index_,
     struct decimated_data *dd_area_, unsigned int events_fa_id_)
 {
@@ -912,9 +867,8 @@ error__t initialise_transform(
     input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);
-    return
-        initialise_packet_lists()  ?:
-        DO(initialise_double_decimation();
-            initialise_io_buffer();
-            initialise_index());
+    layouts = get_layouts();
+    initialise_double_decimation();
+    initialise_io_buffer();
+    initialise_index();
 }

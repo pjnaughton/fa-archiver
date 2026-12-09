@@ -100,14 +100,13 @@ struct disk_header {
 
     /* Description of data capture parameters. */
     struct filter_mask archive_mask; // List of BPM ids archived in this file
-    uint32_t archive_entry_count;     // Number of BPMs captured in this file
     uint32_t archive_field_count;     // Number of BPMs captured in this file
     uint32_t fa_field_count;    // Number of FA fields in a single frame
-    uint32_t fa_entry_count;    // Number of FA entries in a single frame
     uint32_t first_decimation_log2;  // Decimation factors, stored as shifts
     uint32_t second_decimation_log2;
     uint32_t input_block_size;  // Controls read size from sniffer device
     uint32_t input_line_size;   // Size of raw input line
+    uint32_t input_sample_count; // Numer of samples in an input block
     uint32_t archive_row_size; // Size of an input line once masked
 
     /* Description of high level data structure.  The data offsets are a
@@ -178,19 +177,14 @@ struct data_index {
  * These parameters determine the layout and operation of the archiver. */
 error__t initialise_header(
     struct disk_header *header,
-    struct filter_mask *archive_mask,
-    struct fa_field *fa_field_list,
+    const char *packet_format,
+    const struct layouts *layouts,
     uint64_t file_size,
-    uint32_t input_block_size,
-    uint32_t major_sample_count,
     uint32_t first_decimation,
     uint32_t second_decimation,
     double sample_frequency,
-    double timestamp_iir,
-    uint32_t fa_field_count,
-    uint32_t fa_entry_count,
-    unsigned int fa_archived_line_size,
-    const char *packet_format);
+    double timestamp_iir );
+
 /* Reads the file size of the given file. */
 error__t get_filesize(int disk_fd, uint64_t *file_size);
 /* Checks the given header for consistency. */

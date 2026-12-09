@@ -48,8 +48,8 @@
 #include "buffered_file.h"
 
 #include "buffer.h"
-#include "packet_config.h"
-#include "mask.h"
+#include "layout.h"
+
 #include "disk.h"
 #include "transform.h"
 #include "locking.h"
@@ -107,14 +107,18 @@ error__t initialise_disk_writer(
         return error;
 
     *input_block_size = header->input_block_size;
+    const char * cFormatted_packet = header->packet_string;
     return
+        initialise_layouts(&cFormatted_packet, header->archive_mask,
+            header->fa_field_count, header->input_sample_count,
+            header->major_sample_count)  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
         TEST_IO(dd_data = mmap(NULL, (size_t) header->dd_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->dd_data_start))  ?:
-        initialise_transform(header, data_index, dd_data, events_fa_id);
+        DO(initialise_transform(header, data_index, dd_data, events_fa_id));
 }
 
 static void close_disk(void)

@@ -42,12 +42,11 @@
 #include "buffered_file.h"
 #include "parse.h"
 
-#include "fa_sniffer.h"
 #include "mask.h"
 #include "buffer.h"
 #include "socket_server.h"
 #include "reader.h"
-#include "packet_config.h"
+#include "layout.h"
 #include "disk.h"
 #include "transform.h"
 #include "decimate.h"
@@ -81,6 +80,46 @@ struct subscribe_parse {
     bool decimated;                 // Source of data (FA or decimated)
 };
 
+
+struct iter_mask {
+    unsigned int count;
+    unsigned int row_size[MAX_FA_FIELD_COUNT];        // bytes per sample
+    size_t row_offset[MAX_FA_FIELD_COUNT];        // row start in the input block
+};
+
+
+static size_t mask_to_input(
+    const struct filter_mask *mask, const struct input_layout *in,
+    struct iter_mask *iter)
+{
+    size_t total = 0;
+    unsigned int n = 0;
+    for (unsigned int i = 0; i < in->layout.field_count; i ++)
+    {
+        if (test_mask_bit(mask, i))
+        {
+            struct input_id id = { i };
+            iter->row_offset[n] = input_row(in, id);
+            iter->row_size[n]   = (unsigned int)
+                (input_size(in, id) * in->layout.columns);
+            total += iter->row_size[n];
+            n += 1;
+        }
+    }
+    iter->count = n;
+    return total;
+}
+
+
+static void copy_rows(
+    uint8_t *output, const uint8_t *block, const struct iter_mask *iter)
+{
+    for (unsigned int i = 0; i < iter->count; i ++)
+    {
+        memcpy(output, block + iter->row_offset[i], iter->row_size[i]);
+        output += iter->row_size[i];
+    }
+}
 
 static error__t parse_options(
     const char **string, struct subscribe_parse *parse)
@@ -178,56 +217,20 @@ static error__t send_extended_timestamp(
 }
 
 
-/* Copies a single FA frame taking the mask into account.
- * 'from' should point to a completely populated frame, 'to' will contain X,Y
- * pairs in ascending numerical order for bits set in mask. */
-static void copy_frame(
-    struct fa_entry *to, const struct fa_entry *from,
-    const struct filter_mask *mask, unsigned int fa_entry_count)
-{
-    for (unsigned int i = 0; i < fa_entry_count / 8; i ++)  // 8 bits at a time
-    {
-        uint8_t m = mask->mask[i];
-        for (unsigned int j = 0; j < 8; j ++)
-        {
-            if ((m >> j) & 1)
-                *to++ = *from;
-            from += 1;
-        }
-    }
-}
-
-
-/* Takes copy of masked frames to buffer. */
-static void copy_frames(
-    void *buffer, const void *block,
-    const struct filter_mask *mask, unsigned int fa_entry_count,
-    unsigned int count)
-{
-    size_t out_frame_size =
-        count_mask_bits(mask, fa_entry_count) * FA_ENTRY_SIZE;
-    size_t in_frame_size = fa_entry_count * FA_ENTRY_SIZE;
-
-    for (unsigned int i = 0; i < count; i ++)
-    {
-        copy_frame(buffer, block, mask, fa_entry_count);
-        buffer += out_frame_size;
-        block += in_frame_size;
-    }
-}
 
 
 /* Sends data for subscription until something fails, typically either the data
  * source is interrupted or the client disconnects. */
 static error__t send_subscription(
     struct buffered_file *file, char *client_name, struct reader_state *reader,
-    struct subscribe_parse *parse, unsigned int fa_entry_count,
+    struct subscribe_parse *parse, const struct input_layout *input_layout,
     const void *block, uint64_t timestamp)
 {
-    unsigned int block_size = (unsigned int) (
-        reader_block_size(reader) / fa_entry_count / FA_ENTRY_SIZE);
-    unsigned int id_count = count_mask_bits(&parse->mask, fa_entry_count);
-    size_t buffer_size = block_size * FA_ENTRY_SIZE * id_count;
+    unsigned int block_size = (unsigned int) input_layout->layout.columns;
+
+    struct iter_mask iter;
+    size_t buffer_size = mask_to_input(&parse->mask, input_layout, &iter);
+    ASSERT_OK(reader_block_size(reader) == input_layout->layout.block_size);
 
     error__t error =
         send_header(file, parse, block_size, timestamp, block)  ?:
@@ -235,9 +238,8 @@ static error__t send_subscription(
 
     while (!error)
     {
-        /* Grab a copy of the data in the buffer. */
         char buffer[buffer_size];
-        copy_frames(buffer, block, &parse->mask, fa_entry_count, block_size);
+        copy_rows((uint8_t *) buffer, block, &iter);
         uint32_t id0 = *(const uint32_t *) block;
 
         error =
@@ -286,7 +288,7 @@ error__t process_subscribe(
         TEST_OK_(block, "No data currently available")  ?:
         send_subscription(
             file, client_name, reader, &parse,
-            fa_entry_count, block, timestamp);
+            &get_layouts()->input_layout, block, timestamp);
 
     close_reader(reader);
     return error;

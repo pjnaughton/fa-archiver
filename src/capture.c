@@ -53,8 +53,9 @@
 #include "parse.h"
 
 #include "parse_time.h"
-#include "fa_sniffer.h"
-#include "mask.h"
+
+#include "layout.h"
+
 #include "matlab.h"
 #include "reader.h"
 
@@ -65,8 +66,9 @@
 
 /* Minimum server protocol supported.  We just can't talk to older servers. */
 #define SERVER_MAJOR_VERSION   1
-#define SERVER_MINOR_VERSION   1
+#define SERVER_MINOR_VERSION   2
 
+#define MAX_RESPONSE_SIZE 4096
 
 enum data_format { DATA_FA, DATA_D, DATA_DD };
 
@@ -100,11 +102,34 @@ static double sample_frequency;
 static unsigned int first_decimation;
 static unsigned int second_decimation;
 static unsigned int major_version, minor_version;
-static unsigned int fa_entry_count = 256;
+static unsigned int fa_field_count = 256;
 static unsigned int continuous_decimation;
+static unsigned int major_sample_count;
+static unsigned int input_sample_count;
+static char packet_string[MAX_FA_FIELD_COUNT];
 
 static FILE *output_file;
 
+static unsigned int sel_count;                       // selected fields
+static size_t sel_size[MAX_FA_FIELD_COUNT];          // bytes per sample
+static size_t sample_size;                           // bytes per output line
+
+static void compute_capture_sizes(void)
+{
+    const struct input_layout *in = &get_layouts()->input_layout;
+    for (unsigned int i = 0; i < in->layout.field_count; i ++)
+    {
+        if (test_mask_bit(&capture_mask, i))
+        {
+            struct input_id input_id = { i };
+            size_t size = data_format == DATA_FA ?
+                input_size(in, input_id) :
+                sizeof(int32_t) * count_data_bits(data_mask);
+            sel_size[sel_count++] = size;
+            sample_size += size;
+        }
+    }
+}
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Server connection core. */
@@ -167,6 +192,20 @@ static error__t parse_version(const char **string)
 }
 
 
+static error__t parse_packet_line(const char **string)
+{
+    size_t len = strcspn(*string, "\n");
+    error__t error = TEST_OK_(len > 0 && len < sizeof(packet_string),
+        "Packet description missing or too long");
+    if (!error)
+    {
+        memcpy(packet_string, *string, len);
+        packet_string[len] = '\0';
+        *string += len;
+    }
+    return error;
+}
+
 /* Parses expected server response to CFdDVK command: should be four newline
  * terminated numbers and a version string. */
 static error__t parse_archive_parameters(const char *string)
@@ -180,9 +219,15 @@ static error__t parse_archive_parameters(const char *string)
         parse_char(&string, '\n')  ?:
         parse_version(&string)  ?:
         parse_char(&string, '\n')  ?:
-        parse_uint(&string, &fa_entry_count)  ?:
+        parse_uint(&string, &fa_field_count)  ?:
         parse_char(&string, '\n')  ?:
         parse_uint(&string, &continuous_decimation)  ?:
+        parse_char(&string, '\n')  ?:
+        parse_uint(&string, &input_sample_count)  ?:
+        parse_char(&string, '\n')  ?:
+        parse_uint(&string, &major_sample_count)  ?:
+        parse_char(&string, '\n')  ?:
+        parse_packet_line(&string)  ?:
         parse_char(&string, '\n');
 }
 
@@ -191,11 +236,11 @@ static error__t parse_archive_parameters(const char *string)
 static error__t read_archive_parameters(void)
 {
     FILE *stream;
-    char buffer[64];
+    char buffer[MAX_RESPONSE_SIZE];
     return
         connect_server(&stream)  ?:
         DO_FINALLY(
-            TEST_OK(fprintf(stream, "CFdDVKC\n") > 0)  ?:
+            TEST_OK(fprintf(stream, "CFdDVKCsSP\n") > 0)  ?:
             read_response(stream, buffer, sizeof(buffer)),
             // Finally, whether read_response succeeds
             TEST_OK(fclose(stream) == 0))  ?:
@@ -480,7 +525,7 @@ static error__t parse_args(int argc, char **argv)
          * the server settings, but before we parse the sample count or capture
          * mask, because these use the settings we read. */
         read_archive_parameters()  ?:
-        ERROR_EXTEND(DO_PARSE(parse_mask, argv[0], fa_entry_count, &capture_mask),
+        ERROR_EXTEND(DO_PARSE(parse_mask, argv[0], fa_field_count, &capture_mask),
             "capture mask")  ?:
         IF(argc == 2,
             ERROR_EXTEND(parse_samples(argv[1], &sample_count), "sample count"));
@@ -580,7 +625,7 @@ static void format_subscribe_options(char *options)
 static error__t request_data(FILE *stream)
 {
     char raw_mask[RAW_MASK_BYTES];
-    format_mask(&capture_mask, fa_entry_count, raw_mask);
+    format_mask(&capture_mask, fa_field_count, raw_mask);
     if (continuous_capture)
     {
         char options[64];
@@ -695,9 +740,7 @@ static error__t capture_data(FILE *stream, uint64_t *frames_written)
 {
     /* Size of line of data. */
     size_t line_size =
-        count_data_bits(data_mask) *
-        count_mask_bits(&capture_mask, fa_entry_count) * FA_ENTRY_SIZE;
-
+        sample_size;
     /* If matlab_format is set we need to read timestamp frames interleaved
      * in the data stream.  These two variables keep track of this. */
     unsigned int timestamp_offset = timestamp_header.offset;
@@ -793,9 +836,9 @@ static error__t write_header(uint32_t frames_written)
     place_matlab_value(&header, "f_s",        miDOUBLE, &frequency);
 
     /* Write out the index array tying data back to original BPM ids. */
-    uint16_t mask_ids[fa_entry_count];
+    uint16_t mask_ids[fa_field_count];
     unsigned int mask_length =
-        compute_mask_ids(mask_ids, &capture_mask, fa_entry_count);
+        compute_mask_ids(mask_ids, &capture_mask, fa_field_count);
     place_matlab_vector(&header, "ids", miUINT16, mask_ids, mask_length);
 
     /* Finally write out the matrix mat_header for the fa data. */
@@ -995,10 +1038,15 @@ int main(int argc, char **argv)
 
     output_file = stdout;
     FILE *stream;
+    const char *cFormatted_packet = NULL;
     error__t error =
         parse_args(argc, argv)  ?:
         validate_args()  ?:
-
+        DO(cFormatted_packet = packet_string)  ?:
+        initialise_layouts(
+            &cFormatted_packet, capture_mask, fa_field_count,
+            input_sample_count, major_sample_count)  ?:
+        DO(compute_capture_sizes())  ?:
         connect_server(&stream)  ?:
         IF(output_filename != NULL,
             TEST_OK_(

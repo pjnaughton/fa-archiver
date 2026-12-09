@@ -48,8 +48,8 @@
 #include "error.h"
 #include "buffered_file.h"
 
-#include "packet_config.h"
-#include "mask.h"
+#include "layout.h"
+
 
 #include "disk.h"
 
@@ -83,21 +83,17 @@ static uint32_t uint_log2(uint32_t value)
 
 error__t initialise_header(
     struct disk_header *header,
-    struct filter_mask *archive_mask,
-    struct fa_field *fa_field_list,
+    const char *packet_format,
+    const struct layouts *layouts,
     uint64_t file_size,
-    uint32_t input_block_size,
-    uint32_t major_sample_count,
     uint32_t first_decimation,
     uint32_t second_decimation,
     double sample_frequency,
-    double timestamp_iir,
-    uint32_t fa_field_count,
-    uint32_t fa_entry_count,
-    unsigned int fa_archived_line_size,
-    const char *packet_format)
+    double timestamp_iir)
 {
-    uint32_t archive_mask_count = count_mask_bits(archive_mask, fa_entry_count);
+
+    const struct input_layout input_layout = layouts->input_layout;
+    const struct masked_layout fa_major_layout = layouts->major_layout;
 
     /* Header signature. */
     memset(header, 0, sizeof(*header));
@@ -105,31 +101,31 @@ error__t initialise_header(
     header->version = DISK_VERSION;
 
     /* Capture parameters. */
-    copy_mask(&header->archive_mask, archive_mask);
-    header->archive_entry_count = archive_mask_count;
-    header->archive_field_count = total_masked_fields();
-    header->archive_row_size = fa_archived_line_size;
+    copy_mask(&header->archive_mask, &fa_major_layout.layout.mask);
+    header->archive_field_count = fa_major_layout.layout.field_count;
+    header->archive_row_size = (uint32_t) fa_major_layout.layout.line_size;
 
     header->first_decimation_log2 = uint_log2(first_decimation);
     header->second_decimation_log2 = uint_log2(second_decimation);
-    header->input_block_size = input_block_size;
-    header->input_line_size = (uint32_t)
-        get_input_line_size(fa_field_list, fa_field_count);
+
+    header->input_block_size = (uint32_t) input_layout.layout.block_size;
+    header->input_line_size = (uint32_t) input_layout.layout.line_size;
+    header->input_sample_count = (uint32_t) input_layout.layout.columns;
+
     header->timestamp_iir = timestamp_iir;
 
-    header->fa_entry_count = fa_entry_count;
-    header->fa_field_count = fa_field_count;
+    header->fa_field_count = input_layout.layout.field_count;
     /* Packet parameters */
     memcpy(header->packet_string, packet_format, strlen(packet_format));
 
     /* Compute the fixed size parameters describing the data layout. */
-    header->major_sample_count = major_sample_count;
+    header->major_sample_count = (uint32_t) fa_major_layout.layout.columns;
     header->d_sample_count = header->major_sample_count / first_decimation;
     header->dd_sample_count = header->d_sample_count / second_decimation;
 
     header->major_block_size =
        (uint32_t) round_to_page(
-            (size_t) header->major_sample_count * header->archive_row_size +
+            (size_t) fa_major_layout.layout.block_size +
             (size_t) header->archive_field_count * header->d_sample_count *
                 sizeof(struct decimated_data));
 
@@ -184,8 +180,8 @@ error__t initialise_header(
     return
         test_power_of_2(first_decimation, "First decimation")  ?:
         test_power_of_2(second_decimation, "Second decimation")  ?:
-        test_power_of_2(major_sample_count, "Major sample count")  ?:
-        TEST_OK_(major_sample_count >= first_decimation * second_decimation,
+        test_power_of_2(header->major_sample_count, "Major sample count")  ?:
+        TEST_OK_(header->major_sample_count >= first_decimation * second_decimation,
             "Major sample count must be no smaller than decimation count")  ?:
         validate_header(header, file_size);
 }
@@ -220,7 +216,7 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
     uint32_t second_decimation = 1U << header->second_decimation_log2;
 
     unsigned int archive_mask_count =
-        count_mask_bits(&header->archive_mask, header->fa_entry_count);
+        count_mask_bits(&header->archive_mask, header->fa_field_count);
     return
         /* Basic header validation. */
         validate_version(header)  ?:
@@ -230,10 +226,10 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
 
         /* Data capture parameter validation. */
         TEST_OK_(
-            archive_mask_count == header->archive_entry_count,
+            archive_mask_count == header->archive_field_count,
             "Inconsistent archive mask: %d != %"PRIu32,
-                archive_mask_count, header->archive_entry_count)  ?:
-        TEST_OK_(header->archive_entry_count > 0, "Empty capture mask")  ?:
+                archive_mask_count, header->archive_field_count)  ?:
+        TEST_OK_(header->archive_field_count > 0, "Empty capture mask")  ?:
         TEST_OK_(header->total_data_size <= file_size,
             "Data size in header larger than file size: %"PRIu64" > %"PRIu64,
             header->total_data_size, file_size)  ?:
@@ -279,10 +275,10 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                 header->dd_sample_count, header->major_block_count,
                 header->dd_total_count)  ?:
         TEST_OK_(
-            header->dd_total_count * header->archive_entry_count *
+            header->dd_total_count * header->archive_field_count *
                 sizeof(struct decimated_data) <= header->dd_data_size,
             "DD area too small: %"PRIu32" * %"PRIu32" * %zd > %"PRIu64,
-                header->dd_total_count, header->archive_entry_count,
+                header->dd_total_count, header->archive_field_count,
                 sizeof(struct decimated_data), header->dd_data_size)  ?:
 
         TEST_OK_(
@@ -364,9 +360,9 @@ void print_header(FILE *out, struct disk_header *header)
         return;
     }
 
-    format_raw_mask(&header->archive_mask, header->fa_entry_count, mask_string);
+    format_raw_mask(&header->archive_mask, header->fa_field_count, mask_string);
     if (error_discard(format_readable_mask(
-            &header->archive_mask, header->fa_entry_count,
+            &header->archive_mask, header->fa_field_count,
             format_string, sizeof(format_string))))
         sprintf(format_string, "...");
     double sample_frequency =
@@ -394,7 +390,7 @@ void print_header(FILE *out, struct disk_header *header)
         header->signature, header->version,
         mask_string, format_string,
         first_decimation, second_decimation,
-            first_decimation * second_decimation, header->archive_entry_count,
+            first_decimation * second_decimation, header->archive_field_count,
         header->input_block_size,
             header->input_block_size / header->input_line_size,
             header->fa_field_count,
