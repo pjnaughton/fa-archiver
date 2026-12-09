@@ -75,7 +75,6 @@ static double sample_frequency = 10072.4;
 static bool dry_run = false;
 static bool quiet_allocate = false;
 static uint32_t fa_field_count = 0;
-static uint32_t fa_entry_count = 0;
 static double timestamp_iir = 0.1;
 static char *formatted_packet = NULL;
 
@@ -166,11 +165,6 @@ static error__t parse_size64(const char *string, uint64_t *result)
     return error;
 }
 
-static error__t parse_packet(const char *config_file)
-{
-    return parse_raw_packet(
-        config_file, &formatted_packet, &fa_field_count);
-}
 
 /* ************************************************************************* */
 
@@ -530,13 +524,10 @@ int main(int argc, char **argv)
        error = prepare_read_only();
     else
     {
-        if (!error)
-            if (dry_run)
-                error =
-                    prepare_dry_run();
-            else
-                error =
-                    prepare_create();
+        if (dry_run)
+            error = prepare_dry_run();
+        else
+            error = prepare_create();
     }
     return error_report(error) ? 2 : 0;
 }

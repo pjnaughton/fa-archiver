@@ -153,7 +153,7 @@ struct data_index {
 
 
 #define DISK_SIGNATURE      "FASNIFF"
-#define DISK_VERSION        5
+#define DISK_VERSION        6
 
 /* Prepare a fresh disk header with the specified parameters:
  *
