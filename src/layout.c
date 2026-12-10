@@ -61,10 +61,8 @@ struct config {
 };
 
 
-static error__t parse_iterations(
-    void *context, const char **line, struct indent_parser *next_parser)
+static error__t parse_iterations(const char **line, struct fa_entry *entry)
 {
-    struct fa_entry *entry = context;
     unsigned int start = entry->repeat_start;
     unsigned int length_to_repeat = entry->field_count - start;
     unsigned int iterations;
@@ -86,10 +84,8 @@ static error__t parse_iterations(
 }
 
 
-static error__t parse_field_size(
-    void *context, const char **line, struct indent_parser *next_parser)
+static error__t parse_field_size(const char **line, struct fa_field *field)
 {
-    struct fa_field *field = context;
     return parse_uint(line, &field->size);
 }
 
@@ -119,10 +115,7 @@ static error__t parse_field(
                 memcpy(&entry->fields[entry->field_count], seen->fields,
                     seen->field_count * sizeof(struct fa_field));
                 entry->field_count += seen->field_count;
-                *next_parser = (struct indent_parser) {
-                    .context = entry,
-                    .parse_line = parse_iterations,
-                };
+                error = parse_iterations(line, entry);
             }
             return error;
         }
@@ -140,10 +133,7 @@ static error__t parse_field(
     {
         struct fa_field *field = &entry->fields[entry->field_count++];
         *field = (struct fa_field) { .id = name };
-        *next_parser = (struct indent_parser) {
-            .context = field,
-            .parse_line = parse_field_size,
-        };
+        error = parse_field_size(line, field);
     }
 
     return error;
