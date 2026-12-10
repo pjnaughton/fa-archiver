@@ -1,5 +1,10 @@
 #define MAX_FA_FIELD_COUNT 2048
 
+struct decimated_data {
+    int32_t mean, min, max, std;
+};
+
+#define DECIMATED_DATA_SIZE sizeof(struct decimated_data)
 
 struct filter_mask
 {
@@ -118,8 +123,9 @@ error__t initialise_layouts(
     struct filter_mask archive_mask,
     unsigned int fa_field_count,
     unsigned int input_columns,
-    unsigned int major_columns);
-
+    unsigned int major_columns,
+    unsigned int first_decimation,
+    unsigned int second_decimation);
 
 error__t count_fields_in_entry(
     const char *packet_string, unsigned int fa_entry_count,
@@ -150,7 +156,8 @@ static inline size_t layout_offset(
     static inline size_t type##_offset(                                    \
         const struct type##_layout *l, struct type##_id id, size_t sample) \
     {                                                                      \
-        return layout_offset(&l->layout, id.id, sample);                   \
+        return                                                             \
+            layout_offset(&l->layout, id.id, sample);                      \
     }                                                                      \
 
 

@@ -94,6 +94,7 @@ error__t initialise_header(
 
     const struct input_layout input_layout = layouts->input_layout;
     const struct masked_layout fa_major_layout = layouts->major_layout;
+    const struct masked_layout d_layout = layouts->d_layout;
 
     /* Header signature. */
     memset(header, 0, sizeof(*header));
@@ -125,9 +126,7 @@ error__t initialise_header(
 
     header->major_block_size =
        (uint32_t) round_to_page(
-            (size_t) fa_major_layout.layout.block_size +
-            (size_t) header->archive_field_count * header->d_sample_count *
-                sizeof(struct decimated_data));
+            fa_major_layout.layout.block_size + d_layout.layout.block_size);
 
     /* Computing the total number of samples (we count in major blocks) is a
      * little tricky, as we have to fit everything into file_size including
@@ -159,14 +158,14 @@ error__t initialise_header(
     }
 
     /* Finally we can compute the data layout. */
-    header->index_data_start = DISK_HEADER_SIZE;
-    header->index_data_size = index_data_size;
-    header->dd_data_start = header->index_data_start + index_data_size;
-    header->dd_data_size = dd_data_size;
-    header->dd_total_count = header->dd_sample_count * major_block_count;
-    header->major_data_start = header->dd_data_start + dd_data_size;
+    header->index_data_start  = DISK_HEADER_SIZE;
+    header->index_data_size   = index_data_size;
+    header->dd_data_start     = header->index_data_start + index_data_size;
+    header->dd_data_size      = dd_data_size;
+    header->dd_total_count    = header->dd_sample_count * major_block_count;
+    header->major_data_start  = header->dd_data_start + dd_data_size;
     header->major_block_count = major_block_count;
-    header->total_data_size =
+    header->total_data_size   =
         header->major_data_start +
         (uint64_t) major_block_count * header->major_block_size;
 
@@ -210,8 +209,7 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
               <= DISK_HEADER_SIZE);
 
     size_t fa_line_size = header->input_line_size;
-    uint32_t input_sample_count =
-        (uint32_t) (header->input_block_size / fa_line_size);
+    uint32_t input_sample_count = header->input_sample_count;
     uint32_t first_decimation  = 1U << header->first_decimation_log2;
     uint32_t second_decimation = 1U << header->second_decimation_log2;
 
@@ -257,7 +255,7 @@ error__t validate_header(struct disk_header *header, uint64_t file_size)
                     sizeof(struct decimated_data)) ==
             header->major_block_size,
             "Invalid major block size: "
-             "%u * %u + %u *%u * %ld) != %u",
+             "%u * %u + %u * %u * %ld) != %u",
                 header->major_sample_count, header->archive_row_size,
                 header->archive_field_count,
                 header->d_sample_count, sizeof(struct decimated_data),

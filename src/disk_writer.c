@@ -109,9 +109,11 @@ error__t initialise_disk_writer(
     *input_block_size = header->input_block_size;
     const char * cFormatted_packet = header->packet_string;
     return
-        initialise_layouts(&cFormatted_packet, header->archive_mask,
-            header->fa_field_count, header->input_sample_count,
-            header->major_sample_count)  ?:
+        initialise_layouts(&cFormatted_packet,
+            header->archive_mask, header->fa_field_count,
+            header->input_sample_count, header->major_sample_count,
+            1u << header->first_decimation_log2,
+            1u << header->second_decimation_log2)  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:

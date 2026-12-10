@@ -27,11 +27,6 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-struct decimated_data {
-    int32_t mean, min, max, std;
-};
-
-#define DECIMATED_DATA_SIZE sizeof(struct decimated_data)
 
 /* A disk header must be page_alligned. */
 #define DISK_HEADER_SIZE   (size_t)(4 * 4096)

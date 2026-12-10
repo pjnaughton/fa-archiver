@@ -289,18 +289,6 @@ error__t parse_raw_packet(
 /* ************************************************************************* */
 /* Formatted packet parsing */
 
-// Count the number of delimeters inside of the string
-static unsigned int count_fields(const char *string)
-{
-    unsigned int tally = 0;
-    while (*string != '\0')
-    {
-        tally += *string == field_delimeter;
-        string++;
-    }
-    return tally;
-}
-
 
 /* We know in the future there will be sub byte size fields*/
 static size_t bits_to_bytes(unsigned int num_bits)
@@ -310,11 +298,9 @@ static size_t bits_to_bytes(unsigned int num_bits)
 
 
 static error__t parse_formatted_packet(
-    const char **packet_string, struct fa_field **out_fields,
+    const char **packet_string, size_t *field_sizes,
     unsigned int fa_field_count)
 {
-    unsigned int initial_estimate = count_fields(*packet_string);
-    *out_fields = CALLOC(struct fa_field, initial_estimate);
     error__t error = ERROR_OK;
     unsigned int field_count = 0;
     while (!error && **packet_string != '\0')
@@ -344,12 +330,10 @@ static error__t parse_formatted_packet(
 
             if (!error)
             {
-                (*out_fields)[field_count] = (struct fa_field) {
-                    .id = strdup(field_name),
-                    // For the time being just cast each to bytes
-                    // Worry about the half byte fields later
-                    .size = (unsigned int) bits_to_bytes(field_size),
-                };
+                // For the time being just cast each to bytes
+                // Worry about the half byte fields later
+                field_sizes[field_count] =
+                    (unsigned int) bits_to_bytes(field_size);
                 field_count++;
             }
         }
@@ -548,153 +532,138 @@ static error__t generic_mask(unsigned int fa_field_count, struct filter_mask *ma
 /* ************************************************************************* */
 /* Block Layouts */
 
-struct masked_layout fa_major_layout;
-struct input_layout input_layout;
+static struct layouts layouts;
 
-struct layouts layouts;
 
 static error__t read_sizes(
-    unsigned int *out, struct filter_mask *mask,
-    struct fa_field *fa_fields, unsigned int fa_field_count,
+    unsigned int *out, const struct filter_mask *mask,
+    const size_t *field_sizes, unsigned int fa_field_count,
     unsigned int *count)
 {
     *count = 0;
     for (unsigned int i = 0; i < fa_field_count; i++)
     {
         if (test_mask_bit(mask, i))
-            out[(*count)++] = fa_fields[i].size;
+            out[(*count)++] = (unsigned int) field_sizes[i];
     }
-
     return TEST_OK(*count == count_mask_bits(mask, fa_field_count));
 }
 
 
-static error__t calculate_offsets(
-    struct layout *layout, unsigned int fa_field_count)
+/* Rows are packed back to back starting at base_offset. */
+static void calculate_offsets(struct layout *layout)
 {
-    size_t offset = 0;
+    size_t offset = 0;      // bytes per line so far
     for (unsigned int i = 0; i < layout->field_count; i++)
     {
         layout->field_offset[i] = offset;
-        layout->row_offset[i] = layout->field_offset[i] * layout->columns;
+        layout->row_offset[i] =
+            layout->base_offset + offset * layout->columns;
         offset += layout->size[i];
     }
-
-    return ERROR_OK;
+    layout->line_size = offset;                         // safe when empty
+    layout->block_size = offset * layout->columns;      // this area only
 }
 
 
 static error__t initialise_layout(
-    struct layout *layout, struct fa_field *fa_fields,
-    unsigned int fa_field_count, unsigned int columns, unsigned int base_offset,
+    struct layout *layout, const size_t *field_sizes,
+    unsigned int fa_field_count, unsigned int columns, size_t base_offset,
     struct filter_mask mask)
 {
     *layout = (struct layout) {
         .mask = mask,
+        .base_offset = base_offset,
         .columns = columns,
     };
 
     unsigned int count = 0;
     error__t error =
-        read_sizes(layout->size, &mask, fa_fields, fa_field_count, &count)  ?:
-        DO(layout->field_count = count)  ?:
-        calculate_offsets(layout, fa_field_count)  ?:
-        DO(layout->line_size =
-            layout->field_offset[count - 1] + layout->size[count -1])  ?:
-        DO(layout->block_size = layout->line_size * layout->columns;);
-
-    return error ?: DO(layout = layout);
+        read_sizes(layout->size, &mask, field_sizes, fa_field_count, &count);
+    if (!error)
+    {
+        layout->field_count = count;
+        calculate_offsets(layout);
+    }
+    return error;
 }
 
 
-static error__t initialise_masked_layout(
-    struct fa_field *fa_fields, unsigned int fa_field_count,
-    unsigned int columns, unsigned int base_offset, struct filter_mask mask)
+static error__t initialise_masked_layout(struct masked_layout *layout,
+    size_t *field_sizes, unsigned int fa_field_count,
+    unsigned int columns, size_t base_offset, struct filter_mask mask)
 {
     error__t error = initialise_layout(
-        &fa_major_layout.layout, fa_fields,
+        &layout->layout, field_sizes,
         fa_field_count, columns, base_offset, mask);
 
     unsigned int n = 0;
     for (unsigned int i = 0; !error  &&  i < fa_field_count; i++)
     {
         if (test_mask_bit(&mask, i))
-            fa_major_layout.source_id[n++].id = i;
+            layout->source_id[n++].id = i;
     }
 
     return error;
 }
 
 
-static error__t initialise_input_layout(
-    struct fa_field *fa_fields, unsigned int fa_field_count,
+static error__t initialise_input_layout(struct input_layout *layout,
+    size_t *field_sizes, unsigned int fa_field_count,
     unsigned int columns, struct filter_mask mask)
 {
     unsigned int base_offset = 0;
     return initialise_layout(
-        &input_layout.layout, fa_fields,
+        &layout->layout, field_sizes,
         fa_field_count, columns, base_offset, mask);
 }
 
 
+static void initialise_decimated_sizes(
+    const size_t *fa_field_sizes, unsigned int fa_field_count,
+    size_t *decimated_sizes)
+{
+    for (unsigned int i = 0; i < fa_field_count; i++)
+        decimated_sizes[i] = DECIMATED_DATA_SIZE;
+}
 
 error__t initialise_layouts(
     const char **packet_string,
     struct filter_mask archive_mask,
     unsigned int fa_field_count,
     unsigned int input_columns,
-    unsigned int major_columns)
+    unsigned int major_columns,
+    unsigned int first_decimation,
+    unsigned int second_decimation)
 {
-    struct fa_field *fa_fields = NULL;
+    size_t fa_field_sizes[MAX_FA_FIELD_COUNT] = {0};
+    size_t decimated_field_sizes[MAX_FA_FIELD_COUNT] = {0};
     struct filter_mask input_mask;
 
+    // The major block starts with the fa data
+    size_t fa_block_offset = 0;
     return
-        DO_FINALLY(
-            parse_formatted_packet(packet_string, &fa_fields, fa_field_count)  ?:
-            generic_mask(fa_field_count, &input_mask)  ?:
-            initialise_input_layout(fa_fields, fa_field_count,
-                input_columns, input_mask) ?:
-            initialise_masked_layout(fa_fields, fa_field_count,
-                major_columns, 0, archive_mask)  ?:
-            DO(layouts = (struct layouts) {
-                .input_layout = input_layout,
-                .major_layout = fa_major_layout,
-               }),
-        // Finally
-        DO(free(fa_fields)));
+        parse_formatted_packet(packet_string, fa_field_sizes, fa_field_count) ?:
+        generic_mask(fa_field_count, &input_mask)  ?:
+        // Input Block
+        initialise_input_layout(&layouts.input_layout, fa_field_sizes, fa_field_count,
+            input_columns, input_mask) ?:
+        // FA Major
+        initialise_masked_layout(&layouts.major_layout, fa_field_sizes,
+            fa_field_count, major_columns, fa_block_offset, archive_mask)
+            ?:
+        DO(initialise_decimated_sizes(fa_field_sizes, fa_field_count,
+           decimated_field_sizes))  ?:
+        // Decimated Block
+        initialise_masked_layout(&layouts.d_layout, decimated_field_sizes,
+            fa_field_count, major_columns / first_decimation,
+            layouts.major_layout.layout.block_size, archive_mask);
 }
 
 
 const struct layouts *get_layouts()
 {
     return &layouts;
-}
-
-
-error__t count_fields_in_entry(
-    const char *packet_string, unsigned int fa_entry_count,
-    unsigned int entry_id, unsigned int *entry_field_count)
-{
-    error__t error = TEST_OK(entry_id < fa_entry_count);
-    if (error)
-        return error;
-
-    unsigned int current_entry = 0;
-    while (current_entry != entry_id)
-    {
-        while (!read_char(&packet_string, end_entry_field_delimeter))
-            packet_string++;
-
-        current_entry++;
-    }
-
-    char *entry_string_to_end = strdup(packet_string);
-    char token_delimeter[3];
-    sprintf(token_delimeter, "%c ", end_entry_field_delimeter);
-    char *entry_string = strtok(entry_string_to_end, token_delimeter);
-    *entry_field_count = count_fields(entry_string);
-    free(entry_string_to_end);
-    return error;
 }
 
 error__t write_fa_ids(

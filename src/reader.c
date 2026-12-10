@@ -579,17 +579,14 @@ static error__t read_fa_block(
 static error__t read_d_block(
     int archive, unsigned int major_block, struct masked_id id, void *block)
 {
-    const struct masked_layout major_layout = layouts->major_layout;
+    const struct masked_layout d_layout = layouts->d_layout;
     const struct disk_header *header = get_header();
-    size_t fa_area_size = major_layout.layout.block_size;
-
     size_t d_block_size =
         sizeof(struct decimated_data) * header->d_sample_count;
     off64_t offset = (off64_t) (
         header->major_data_start +
         (uint64_t) header->major_block_size * major_block +
-        fa_area_size +
-        d_block_size * id.id);
+        masked_row(&d_layout, id));
     ssize_t bytes_read = 0;
     return
         DO(request_read())  ?:

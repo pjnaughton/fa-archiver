@@ -106,18 +106,6 @@ static unsigned int d_offset;      // Current decimated sample count
  * bpm id (as an index into the archive mask) into offsets into a major block
  * for both FA and D data. */
 
-size_t d_data_offset(unsigned int sample, unsigned int id)
-{
-
-    size_t fa_area_size = (size_t)
-        header->major_sample_count * header->archive_row_size;
-    size_t offset =
-        fa_area_size + sizeof(struct decimated_data) *
-        ((size_t) id * header->d_sample_count + sample);
-
-    ASSERT_OK(offset < header->major_block_size);
-    return offset;
-}
 
 static inline uint8_t *fa_block(struct masked_id id)
 {
@@ -125,9 +113,10 @@ static inline uint8_t *fa_block(struct masked_id id)
         masked_offset(&layouts->major_layout, id, fa_offset);
 }
 
-static inline struct decimated_data *d_block(unsigned int masked_id)
+static inline struct decimated_data *d_block(struct masked_id masked_id)
 {
-    return buffers[current_buffer] + d_data_offset(d_offset, masked_id);
+    return buffers[current_buffer] +
+        masked_offset(&layouts->d_layout, masked_id, d_offset);
 }
 
 
@@ -422,20 +411,18 @@ static void decimate_row(
 
 static void decimate_block(const uint8_t *input_block)
 {
-    const struct masked_layout fa_major_layout = layouts->major_layout;
+    const struct masked_layout d_layout = layouts->d_layout;
     const struct input_layout input_layout = layouts->input_layout;
     for (unsigned int id = 0; id < header->archive_field_count; id ++)
     {
         struct masked_id masked_id = { id };
-        struct input_id input_id = masked_source(&fa_major_layout, masked_id);
+        struct input_id input_id = masked_source(&d_layout, masked_id);
         decimate_row(input_id,
-            input_block + input_offset(&input_layout, input_id, 0),
-            input_size(&input_layout, input_id), d_block(id),
+            input_block + input_row(&input_layout, input_id),
+            input_size(&input_layout, input_id), d_block(masked_id),
             &double_accumulators[id]);
     }
 }
-
-
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Double data decimation. */
@@ -836,6 +823,7 @@ void process_block(const uint8_t *input_block, uint64_t timestamp)
         {
             WITH_MUTEX(transform_mutex)
             {
+                // dump_binary(stdout, buffers[current_buffer], header->major_block_size);
                 write_major_block();
                 advance_index();
             }
