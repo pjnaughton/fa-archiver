@@ -301,10 +301,16 @@ static void initialise_accum(struct fa_accum *acc)
     acc->max = INT32_MIN;
 }
 
-static void accum_field(struct fa_accum *acc, const uint8_t *input)
+static void accum_field(
+    struct fa_accum *acc, const uint8_t *input, size_t size)
 {
-    int32_t x = 0;
-    memcpy(&x, input, sizeof(x));
+    int32_t x;
+
+    ASSERT_OK(size <= sizeof(x));
+    memcpy(&x, input, size);
+    int size_diff = (int) (sizeof(x) - size);
+    x <<= size_diff; x >>= size_diff;
+
     if (x < acc->min)   acc->min = x;
     if (acc->max < x)   acc->max = x;
     acc->sum += x;
@@ -343,8 +349,15 @@ static void decimate_events(
     struct fa_accum *double_accum, unsigned int N_log2, size_t field_size)
 {
     memset(output, 0, sizeof(*output));
+    int32_t x;
+
+    ASSERT_OK(field_size <= sizeof(int32_t));
+    memcpy(&x, input, field_size);
+    int size_diff = (int) (sizeof(int32_t) - field_size);
+    x <<= size_diff; x >>= size_diff;
+
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
-        output->mean |= input[i * field_size];
+        output->mean |= x;
 
     /* Duplicate result to other fields for now to avoid confusion. */
     output->min = output->mean;
@@ -384,7 +397,7 @@ static void decimate_segment(
     initialise_accum(&accum);
 
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
-        accum_field(&accum, input + i * field_size);
+        accum_field(&accum, input + i * field_size, field_size);
     compute_result(&accum, N_log2, output);
 
     accum_accum(double_accum, &accum);

@@ -102,8 +102,9 @@ static unsigned int decode_messages(
 
     for (int i = 0; i < num_msg; i ++)
     {
-        if (!error_report(TEST_OK_(message[i].msg_len == input_line_size,
-            "Malformed Packet"))
+        if (!error_report(TEST_OK_(message[i].msg_len == input_line_size + 1032,
+            "Malformed Packet. Received %u, Expected %zu",
+            message[i].msg_len, input_line_size))
         )
             batch[valid++] = payload_buffer[i];
     }
