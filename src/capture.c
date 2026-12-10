@@ -106,13 +106,13 @@ static unsigned int fa_field_count = 256;
 static unsigned int continuous_decimation;
 static unsigned int major_sample_count;
 static unsigned int input_sample_count;
-static char packet_string[MAX_FA_FIELD_COUNT];
+static char packet_string[MAX_RESPONSE_SIZE];
 
 static FILE *output_file;
 
 static unsigned int sel_count;                       // selected fields
 static size_t sel_size[MAX_FA_FIELD_COUNT];          // bytes per sample
-static size_t sample_size;                           // bytes per output line
+static size_t line_size;                           // bytes per output line
 
 static void compute_capture_sizes(void)
 {
@@ -126,7 +126,7 @@ static void compute_capture_sizes(void)
                 input_size(in, input_id) :
                 sizeof(int32_t) * count_data_bits(data_mask);
             sel_size[sel_count++] = size;
-            sample_size += size;
+            line_size += size;
         }
     }
 }
@@ -178,7 +178,8 @@ static error__t read_response(FILE *stream, char *buf, size_t buflen)
     return
         TEST_OK_(rx < buflen, "Read buffer exhausted")  ?:
         TEST_OK(!ferror(stream))  ?:
-        TEST_OK_(rx > 0, "No response from server");
+        TEST_OK_(rx > 0, "No response from server")  ?:
+        TEST_OK_(strncmp(buf, "ERROR", strlen("ERROR")) == 0, "%s", buf);
 }
 
 
@@ -738,9 +739,6 @@ static bool read_timestamp_block(FILE *stream)
  * either the sample count is reached or the read is interrupted. */
 static error__t capture_data(FILE *stream, uint64_t *frames_written)
 {
-    /* Size of line of data. */
-    size_t line_size =
-        sample_size;
     /* If matlab_format is set we need to read timestamp frames interleaved
      * in the data stream.  These two variables keep track of this. */
     unsigned int timestamp_offset = timestamp_header.offset;
@@ -1045,7 +1043,8 @@ int main(int argc, char **argv)
         DO(cFormatted_packet = packet_string)  ?:
         initialise_layouts(
             &cFormatted_packet, capture_mask, fa_field_count,
-            input_sample_count, major_sample_count)  ?:
+            input_sample_count, major_sample_count,
+            first_decimation, second_decimation)  ?:
         DO(compute_capture_sizes())  ?:
         connect_server(&stream)  ?:
         IF(output_filename != NULL,

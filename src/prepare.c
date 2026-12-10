@@ -289,7 +289,8 @@ static error__t process_args(int argc, char *const argv[])
             DO(file_name = argv[2])  ?:
             DO(cFormatted_packet = formatted_packet)  ?:
             initialise_layouts(&cFormatted_packet, archive_mask,
-                fa_field_count, input_sample_count, major_sample_count)  ?:
+                fa_field_count, input_sample_count, major_sample_count,
+                first_decimation, second_decimation)  ?:
             DO(layouts = get_layouts());
     }
 }
