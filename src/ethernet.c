@@ -26,11 +26,13 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
 
-#include "fa_sniffer.h"
+#include "layout.h"
+#include "buffer.h"
 #include "sniffer.h"
 #include "network.h"
-#include "buffer.h"
+#include "transform.h"
 
 #include "ethernet.h"
 
@@ -40,14 +42,13 @@
 #define MAX_INTERFACE_LENGTH 16
 // Interface for data capture (from ifconfig)
 static char net_if[MAX_INTERFACE_LENGTH];
+static size_t input_line_size = 0;
 // Needs to be comfortably larger than a single packet
 static const  unsigned int frame_size = 8 * K;
 // Must be a multiple of page size
 static const unsigned int block_size = 4 * M;
 static const unsigned int block_nr = 64;
 static const unsigned int frame_nr = (block_size / frame_size) * block_nr;
-
-static unsigned int fa_entry_count;
 
 struct ring {
     struct iovec *rd;
@@ -98,7 +99,7 @@ static int eth_socket;
 
 static struct pollfd pfd;
 
-static volatile sig_atomic_t interrupted = false;
+static atomic_bool interrupted = false;
 
 
 /* ************************************************************************* */
@@ -187,21 +188,9 @@ static error__t open_socket(void)
 }
 
 
-/* To make reading of individual BPMs more efficient (the usual usage) we
- * transpose frames into individual BPMs  */
 
 // Number of lines to collect before transposing
 #define BATCH 16
-
-/* Transpose a block of lines into output */
-static void transpose_batch(
-    const struct fa_entry **line_batch, struct fa_entry *output,
-    unsigned int batch_size, size_t num_cols, size_t offset)
-{
-    for (unsigned int i = 0; i < fa_entry_count; i++)
-        for (unsigned int j = 0; j < batch_size; j++)
-            output[(size_t)i * num_cols + offset + j] = line_batch[j][i];
-}
 
 
 static struct tpacket3_hdr *curr_packet = NULL;
@@ -209,38 +198,35 @@ static unsigned int curr_idx = 0;
 
 
 static void decode_block(
-    struct tpacket_block_desc *block, struct fa_row *fa_buffer,
-    uint64_t *timestamp, unsigned int lines_wanted, unsigned int *lines_read)
+    struct tpacket_block_desc *block, uint8_t *input_block,
+    unsigned int lines_wanted, unsigned int *lines_read)
 {
-    struct tpacket3_hdr *pkt_hdr =
-            curr_idx ?
+    struct tpacket3_hdr *pkt_hdr = curr_idx ?
             curr_packet :
             (void *)((uint8_t *)block + block->hdr.bh1.offset_to_first_pkt);
 
-    const struct fa_entry *batch[BATCH];
-    unsigned int batch_idx = 0;
+    const uint8_t *batch[BATCH];
+    unsigned int batch_count = 0;
 
     while(!interrupted &&
         *lines_read < lines_wanted && curr_idx < block->hdr.bh1.num_pkts)
     {
-        struct iphdr *ip_hdr = (void *)pkt_hdr + pkt_hdr->tp_net;
+        struct iphdr *ip_hdr = (void *)((uint8_t *)pkt_hdr + pkt_hdr->tp_net);
         struct udphdr *udp_packet =
-            (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl*4);
+            (void *)((uint8_t *)ip_hdr + (ptrdiff_t)ip_hdr->ihl * 4);
+        size_t udp_payload_size = ntohs(udp_packet->len) - sizeof(*udp_packet);
         if (!error_report(TEST_OK_(
-            ntohs(udp_packet->len) - sizeof(*udp_packet) == NETWORK_PACKET_SIZE,
-            "Malformed Packet")))
+            udp_payload_size == input_line_size + 1030,
+            "Malformed Packet. Expected length %zu bytes received %zu)",
+            input_line_size, udp_payload_size)))
         {
-            const struct network_packet *packet_payload =
-                (void *)(udp_packet + 1);
-            const struct fa_entry *packet_data = packet_payload->payload;
-            batch[batch_idx++] = packet_data;
+            batch[batch_count++] = (const uint8_t *)(udp_packet + 1) + 1030;
             *lines_read += 1;
-            if (batch_idx == BATCH)
+            if (batch_count == BATCH)
             {
                 transpose_batch(
-                    batch, (void *)fa_buffer, batch_idx,
-                    lines_wanted, *lines_read - batch_idx);
-                batch_idx = 0;
+                    batch, input_block, batch_count, *lines_read - batch_count);
+                batch_count = 0;
             }
             // Time for the next packet!
         }
@@ -250,10 +236,9 @@ static void decode_block(
         curr_idx++;
     }
     // Transpose the remaining packets
-    if (batch_idx)
+    if (batch_count)
          transpose_batch(
-            batch, (void *)fa_buffer, batch_idx,
-            lines_wanted, *lines_read - batch_idx);
+            batch, (void *)input_block, batch_count, *lines_read - batch_count);
     curr_idx %= block->hdr.bh1.num_pkts;
     if (curr_idx == 0)
         curr_packet = NULL;
@@ -276,15 +261,15 @@ static error__t analyse_stats(void)
 /* Sniffer Methods */
 
 static unsigned int curr_block = 0;
-static volatile bool reader_active;
+static atomic_bool reader_active;
 
 static error__t eth_sniffer_read(
-    struct fa_row *fa_block, size_t fa_block_size, uint64_t *timestamp)
+    uint8_t *input_block, size_t input_block_size, uint64_t *timestamp)
 {
     error_report(analyse_stats());
 
     unsigned int lines_wanted =
-        (unsigned int) fa_block_size / fa_entry_count / FA_ENTRY_SIZE;
+        (unsigned int) (input_block_size / input_line_size);
 
     error__t error = ERROR_OK;
     reader_active = true;
@@ -296,8 +281,7 @@ static error__t eth_sniffer_read(
         if (__atomic_load_n(&bd->hdr.bh1.block_status, __ATOMIC_ACQUIRE) &
             TP_STATUS_USER)
         {
-            decode_block(
-                bd, fa_block, timestamp, lines_wanted, &lines_read);
+            decode_block(bd, input_block, lines_wanted, &lines_read);
             *timestamp = get_timestamp();
             // Must have read all lines inside of input read block. hand the
             // block back to the kernel for writing, move onto reading the next.
@@ -324,7 +308,7 @@ static error__t eth_sniffer_reset(void)
 }
 
 
-static error__t eth_sniffer_status(struct fa_status *status)
+static error__t eth_sniffer_status(struct io_status *status)
 {
     return ERROR_OK;
 }
@@ -352,10 +336,10 @@ static struct sniffer_context eth_sniffer = {
 };
 
 error__t initialise_ethernet(
-    unsigned int _fa_entry_count, const char *interface,
+    const char *interface, size_t input_line_size_,
     const struct sniffer_context **context)
 {
-    fa_entry_count = _fa_entry_count;
+    input_line_size = input_line_size_;
     return
         TEST_OK_(strlen(interface) < MAX_INTERFACE_LENGTH,
             "Network interface name is too long")  ?:

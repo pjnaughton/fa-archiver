@@ -28,6 +28,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
@@ -43,9 +44,10 @@
 #include "error.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
-#include "mask.h"
+#include "layout.h"
 #include "buffer.h"
+#include "sniffer.h"
+#include "network.h"
 #include "disk_writer.h"
 #include "locking.h"
 #include "disk.h"
@@ -74,7 +76,7 @@ static struct decimated_data *dd_area;
 static unsigned int events_fa_id;           // Input id or -1
 static unsigned int events_fa_id_output;    // Output id or -1
 
-/* Numbers of normal and decimated samples per entry in a single input block. */
+/* Numbers of normal and decimated input lines in a single input block. */
 static unsigned int input_line_count;
 static unsigned int input_decimation_count;
 
@@ -88,12 +90,7 @@ static unsigned int input_decimation_count;
 static pthread_mutex_t transform_mutex = PTHREAD_MUTEX_INITIALIZER;
 static size_t page_size;    // 4096
 
-
-/* Count of IDs being stored. */
-static unsigned int output_id_count;
-/* Holds index of the row in the input block of the BPM's which are captured */
-static unsigned int *capture_mask;
-
+static const struct layouts *layouts;
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Buffered IO support. */
@@ -105,16 +102,21 @@ static unsigned int current_buffer; // Index of buffer currently receiving data
 static unsigned int fa_offset;     // Current sample count into current block
 static unsigned int d_offset;      // Current decimated sample count
 
+/* Two helper routines for converting sample number (within a major block) and
+ * bpm id (as an index into the archive mask) into offsets into a major block
+ * for both FA and D data. */
 
-static inline struct fa_entry *fa_block(unsigned int id)
+
+static inline uint8_t *fa_block(struct masked_id id)
 {
-    return buffers[current_buffer] + fa_data_offset(header, fa_offset, id);
+    return buffers[current_buffer] +
+        masked_offset(&layouts->major_layout, id, fa_offset);
 }
 
-
-static inline struct decimated_data *d_block(unsigned int id)
+static inline struct decimated_data *d_block(struct masked_id id)
 {
-    return buffers[current_buffer] + d_data_offset(header, d_offset, id);
+    return buffers[current_buffer] +
+        masked_offset(&layouts->d_layout, id, d_offset);
 }
 
 
@@ -160,38 +162,76 @@ static void initialise_io_buffer(void)
 }
 
 
-static void initialise_mask(void)
-{
-    capture_mask = malloc(output_id_count * sizeof(unsigned int));
-    unsigned int tally = 0;
-    for (unsigned int i = 0;
-        i < header->fa_entry_count && tally < output_id_count; i++)
-    {
-        if (test_mask_bit(&header->archive_mask, i))
-            capture_mask[tally++] = i;
-    }
-    ASSERT_OK(tally == output_id_count);
-}
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Block transpose. */
 
+/* To make reading of individual BPMs more efficient (the usual usage) we
+ * transpose frames into individual BPMs  */
+
+
+// Having a compile-time size reduces the number of libc calls
+#define COPY_COLUMN_N(N)                                                \
+    for (unsigned int b = 0; b < batch_size; b++)                       \
+        memcpy(dest + (size_t) b * (N), line_batch[b] + src_offset, (N));
+
+#define CASE_SINGLE_COPY(N) \
+    case (N): COPY_COLUMN_N(N); break;
+
+/* Transpose a block of lines into an input block */
+void transpose_batch(
+    const uint8_t *const line_batch[], uint8_t *output,
+    unsigned int batch_size, size_t column_offset)
+{
+    const struct input_layout input_layout = layouts->input_layout;
+    for (unsigned int id = 0;
+        id < input_layout.layout.field_count; id++)
+    {
+        struct input_id input_id = { id };
+        size_t size       = input_size(&input_layout, input_id);
+        size_t src_offset = input_layout.layout.field_offset[id];
+        uint8_t *dest     = output +
+            input_offset(&input_layout, input_id, column_offset);
+
+        switch (size) {
+            // CASE_COPY(0);  // Reserved for bit fields
+            CASE_SINGLE_COPY(1);
+            CASE_SINGLE_COPY(2);
+            CASE_SINGLE_COPY(3);
+            CASE_SINGLE_COPY(4);
+            CASE_SINGLE_COPY(5);
+            CASE_SINGLE_COPY(6);
+            CASE_SINGLE_COPY(7);
+            CASE_SINGLE_COPY(8);
+        default:
+            for (unsigned int b = 0; b < batch_size; b++)
+                memcpy(dest + b * size, line_batch[b] + src_offset, size);
+        }
+    }
+}
 
 /* Inserts a single input block of FA sniffer frames to the major block.
  * Each BPM is written to its own output block. */
-static void insert_transposed_block(const void *input_block)
+static void insert_transposed_block(const uint8_t *input_block)
 {
-    /* For the moment forget about being too clever about the impact of
-     * transposing data on the cache.  We copy one column at a time. */
-
     // The data is already transposed so each line corresponds to the same fa
     // entry
-    size_t row_size = input_line_count * FA_ENTRY_SIZE;
-    for (unsigned int id = 0; id < output_id_count; id ++)
-        memcpy(fa_block(id), input_block + capture_mask[id]*row_size, row_size);
-}
+    const struct masked_layout fa_major_layout = layouts->major_layout;
+    const struct input_layout input_layout = layouts->input_layout;
 
+    for (unsigned int id = 0;
+        id < input_layout.layout.field_count; id ++)
+    {
+        struct masked_id masked_id = { id };
+        struct input_id input_id = masked_source(&fa_major_layout, masked_id);
+        size_t row_size =
+            masked_size(&fa_major_layout, masked_id) * input_line_count;
+
+        memcpy(fa_block(masked_id),
+            input_block + input_offset(&input_layout, input_id, 0), row_size);
+    }
+}
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
@@ -249,57 +289,63 @@ static int32_t compute_std(uint128_t *acc, int64_t sum, unsigned int shift)
 
 /* Accumulator for generating decimated data. */
 struct fa_accum {
-    int32_t minx, maxx, miny, maxy;
-    int64_t sumx, sumy;
-    uint128_t sum_sq_x, sum_sq_y;
+    int32_t min, max;
+    int64_t sum;
+    uint128_t sum_sq;
 };
+
+
+static int32_t field_to_int32(const uint8_t *input, size_t size)
+{
+    int32_t x;
+    ASSERT_OK(size <= sizeof(x));
+    // Memcpy with small compile time known size is optimised to a single mov
+    // Does not call libc
+    switch (size)
+    {
+        case 1: memcpy(&x, input, 1); break;
+        case 2: memcpy(&x, input, 2); break;
+        case 3: memcpy(&x, input, 3); break;
+        case 4: memcpy(&x, input, 4); break;
+    }
+    int size_diff = (int) (sizeof(x) - size);
+    x <<= size_diff; x >>= size_diff;
+    return x;
+}
+
 
 static void initialise_accum(struct fa_accum *acc)
 {
     memset(acc, 0, sizeof(struct fa_accum));
-    acc->minx = INT32_MAX;
-    acc->maxx = INT32_MIN;
-    acc->miny = INT32_MAX;
-    acc->maxy = INT32_MIN;
+    acc->min = INT32_MAX;
+    acc->max = INT32_MIN;
 }
 
-static void accum_xy(struct fa_accum *acc, const struct fa_entry *input)
+static void accum_field(
+    struct fa_accum *acc, const uint8_t *input, size_t size)
 {
-    int32_t x = input->x;
-    int32_t y = input->y;
-    if (x < acc->minx)   acc->minx = x;
-    if (acc->maxx < x)   acc->maxx = x;
-    if (y < acc->miny)   acc->miny = y;
-    if (acc->maxy < y)   acc->maxy = y;
-    acc->sumx += x;
-    acc->sumy += y;
-    accum128_64(&acc->sum_sq_x, (uint64_t) ((int64_t) x * x));
-    accum128_64(&acc->sum_sq_y, (uint64_t) ((int64_t) y * y));
+    int32_t x = field_to_int32(input, size);
+    if (x < acc->min)   acc->min = x;
+    if (acc->max < x)   acc->max = x;
+    acc->sum += x;
+    accum128_64(&acc->sum_sq, (uint64_t) ((int64_t) x * x));
 }
 
 static void accum_accum(struct fa_accum *result, const struct fa_accum *input)
 {
-    if (input->minx < result->minx)   result->minx = input->minx;
-    if (result->maxx < input->maxx)   result->maxx = input->maxx;
-    if (input->miny < result->miny)   result->miny = input->miny;
-    if (result->maxy < input->maxy)   result->maxy = input->maxy;
-    result->sumx += input->sumx;
-    result->sumy += input->sumy;
-    accum128_128(&result->sum_sq_x, &input->sum_sq_x);
-    accum128_128(&result->sum_sq_y, &input->sum_sq_y);
+    if (input->min < result->min)   result->min = input->min;
+    if (result->max < input->max)   result->max = input->max;
+    result->sum += input->sum;
+    accum128_128(&result->sum_sq, &input->sum_sq);
 }
 
 static void compute_result(
     struct fa_accum *acc, unsigned int shift, struct decimated_data *result)
 {
-    result->min.x = acc->minx;
-    result->max.x = acc->maxx;
-    result->min.y = acc->miny;
-    result->max.y = acc->maxy;
-    result->mean.x = (int32_t) (acc->sumx >> shift);
-    result->mean.y = (int32_t) (acc->sumy >> shift);
-    result->std.x = compute_std(&acc->sum_sq_x, acc->sumx, shift);
-    result->std.y = compute_std(&acc->sum_sq_y, acc->sumy, shift);
+    result->min = acc->min;
+    result->max = acc->max;
+    result->mean = (int32_t) (acc->sum >> shift);
+    result->std = compute_std(&acc->sum_sq, acc->sum, shift);
 }
 
 
@@ -313,16 +359,14 @@ static void compute_result(
 /* Converts a column of event codes into an aggregated event code.  For the
  * moment all we do is accumulate into the mean. */
 static void decimate_events(
-    const struct fa_entry *input, struct decimated_data *output,
-    struct fa_accum *double_accum, unsigned int N_log2)
+    const uint8_t *input, struct decimated_data *output,
+    struct fa_accum *double_accum, unsigned int N_log2, size_t field_size)
 {
     memset(output, 0, sizeof(*output));
+    int32_t x = field_to_int32(input, field_size);
+
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
-    {
-        output->mean.x |= input->x;
-        output->mean.y |= input->y;
-        input += header->fa_entry_count;
-    }
+        output->mean |= x;
 
     /* Duplicate result to other fields for now to avoid confusion. */
     output->min = output->mean;
@@ -330,15 +374,13 @@ static void decimate_events(
     output->std = output->mean;
 
     /* Accumulate result into fa_accum, using bottom bits of sumx, sumy. */
-    double_accum->sumx |= output->mean.x;
-    double_accum->sumy |= output->mean.y;
+    double_accum->sum |= output->mean;
 }
 
 static void compute_events_result(
     struct fa_accum *acc, struct decimated_data *result)
 {
-    result->mean.x = (int32_t) acc->sumx;
-    result->mean.y = (int32_t) acc->sumy;
+    result->mean = (int32_t) acc->sum;
 
     result->min = result->mean;
     result->max = result->mean;
@@ -357,17 +399,14 @@ static struct fa_accum *double_accumulators;
 /* Converts a row of N FA entries into a single entry by computing the mean,
  * min, max and standard deviation of the row. */
 static void decimate_segment(
-    const struct fa_entry *input, struct decimated_data *output,
-    struct fa_accum *double_accum, unsigned int N_log2)
+    const uint8_t *input, struct decimated_data *output,
+    struct fa_accum *double_accum, unsigned int N_log2, size_t field_size)
 {
     struct fa_accum accum;
     initialise_accum(&accum);
 
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
-    {
-        accum_xy(&accum, input);
-        input += 1;
-    }
+        accum_field(&accum, input + i * field_size, field_size);
     compute_result(&accum, N_log2, output);
 
     accum_accum(double_accum, &accum);
@@ -375,34 +414,37 @@ static void decimate_segment(
 
 
 static void decimate_row(
-    unsigned int id,
-    const struct fa_entry *input, struct decimated_data *output,
-    struct fa_accum *double_accums)
+    struct input_id id, const uint8_t *input, size_t field_size,
+    struct decimated_data *output, struct fa_accum *double_accums)
 {
     for (unsigned int i = 0; i < input_decimation_count; i ++)
     {
-        if (unlikely(id == events_fa_id))
-            decimate_events(
-                input, output, double_accums, header->first_decimation_log2);
+        if (unlikely(id.id == events_fa_id))
+            decimate_events(input, output,
+                double_accums, header->first_decimation_log2, field_size);
         else
-            decimate_segment(
-                input, output, double_accums, header->first_decimation_log2);
-        input += 1 << header->first_decimation_log2;
+            decimate_segment(input, output,
+                double_accums, header->first_decimation_log2, field_size);
+        input += ((size_t) 1 << header->first_decimation_log2) * field_size ;
         output += 1;
     }
 }
 
 
-static void decimate_block(const void *input_block)
+static void decimate_block(const uint8_t *input_block)
 {
-    size_t row_size = input_line_count * FA_ENTRY_SIZE;
-    for (unsigned int id = 0; id < output_id_count; id ++)
-        decimate_row(
-            capture_mask[id], input_block + capture_mask[id] * row_size,
-            d_block(id), &double_accumulators[id]);
+    const struct masked_layout d_layout = layouts->d_layout;
+    const struct input_layout input_layout = layouts->input_layout;
+    for (unsigned int id = 0; id < header->archive_field_count; id ++)
+    {
+        struct masked_id masked_id = { id };
+        struct input_id input_id = masked_source(&d_layout, masked_id);
+        decimate_row(input_id,
+            input_block + input_row(&input_layout, input_id),
+            input_size(&input_layout, input_id), d_block(masked_id),
+            &double_accumulators[id]);
+    }
 }
-
-
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Double data decimation. */
@@ -419,9 +461,9 @@ static void double_decimate_block(void)
         header->first_decimation_log2 + header->second_decimation_log2;
 
     off64_t offset = dd_offset;
-    for (unsigned int i = 0; i < output_id_count; i ++)
+    for (unsigned int i = 0; i < header->archive_field_count; i ++)
     {
-        struct decimated_data output;
+        struct decimated_data output = {};
         if (unlikely(i == events_fa_id_output))
             compute_events_result(&double_accumulators[i], &output);
         else
@@ -438,7 +480,7 @@ static void double_decimate_block(void)
 static void reset_double_decimation(void)
 {
     dd_offset = header->current_major_block * header->dd_sample_count;
-    for (unsigned int i = 0; i < output_id_count; i ++)
+    for (unsigned int i = 0; i < header->archive_field_count; i ++)
         initialise_accum(&double_accumulators[i]);
 }
 
@@ -449,7 +491,7 @@ static unsigned int input_id_to_output(
     const struct filter_mask *mask, unsigned int input_id)
 {
     unsigned int output_id = (unsigned int) -1;
-    for (unsigned int id = 0; id < header->fa_entry_count; id ++)
+    for (unsigned int id = 0; id < header->fa_field_count; id ++)
     {
         if (test_mask_bit(mask, id))
             output_id += 1;
@@ -461,11 +503,10 @@ static unsigned int input_id_to_output(
 
 static void initialise_double_decimation(void)
 {
-    output_id_count =
-        count_mask_bits(&header->archive_mask, header->fa_entry_count);
     events_fa_id_output =
         input_id_to_output(&header->archive_mask, events_fa_id);
-    double_accumulators = calloc(output_id_count, sizeof(struct fa_accum));
+    double_accumulators =
+        calloc(header->archive_field_count, sizeof(struct fa_accum));
     reset_double_decimation();
 
     schedule_dd_mlock(dd_offset, header->dd_total_count);
@@ -487,14 +528,15 @@ static unsigned int timestamp_index = 0;
 
 
 /* Adds a minor block to the timestamp array. */
-static void index_minor_block(const void *block, uint64_t timestamp)
+static void index_minor_block(const uint8_t *block, uint64_t timestamp)
 {
     if (timestamp_index == 0)
     {
         first_timestamp = timestamp;
         /* For the very first index record the first id 0 field. */
-        data_index[header->current_major_block].id_zero =
-            (uint32_t) ((const struct fa_entry *) block)[0].x;
+        uint32_t id_zero;
+        memcpy(&id_zero, block, sizeof(id_zero));
+        data_index[header->current_major_block].id_zero = id_zero;
     }
 
     timestamp_array[timestamp_index] = (int) (timestamp - first_timestamp);
@@ -542,7 +584,7 @@ static void advance_index(void)
     struct data_index *ix = &data_index[header->current_major_block];
     /* Duration is "slope" calculated from fit above over an interval of
      * 2*timestamp_count. */
-    ix->duration = (uint32_t) (2 * timestamp_count * sum_xt / sum_t2);
+    ix->duration = (uint32_t) ((long) 2 * timestamp_count * sum_xt / sum_t2);
     /* Starting timestamp is computed at t=-timestamp_count-1 from centre. */
     ix->timestamp = first_timestamp +
         (uint64_t) (
@@ -786,7 +828,7 @@ const struct decimated_data *get_dd_area(void)
  * generating decimations as appropriate.  Schedules write to disk as
  * appropriate when buffer is full enough. */
 
-void process_block(const void *input_block, uint64_t timestamp)
+void process_block(const uint8_t *input_block, uint64_t timestamp)
 {
     if (input_block)
     {
@@ -803,16 +845,18 @@ void process_block(const void *input_block, uint64_t timestamp)
         {
             WITH_MUTEX(transform_mutex)
             {
+                // dump_binary(stdout, buffers[current_buffer], header->major_block_size);
                 write_major_block();
                 advance_index();
             }
             schedule_dd_mlock(dd_offset, header->dd_total_count);
         }
     }
-    else
+
+    if (!input_block)
     {
-        /* If we see a gap in the block then discard all the work we've done so
-         * far. */
+        /* If we see a gap in the block or encounteran error then discard all
+         * the work we've done so far. */
         reset_block();
         reset_index();
         reset_double_decimation();
@@ -829,13 +873,12 @@ void initialise_transform(
     dd_area = dd_area_;
     events_fa_id = events_fa_id_;
 
-    input_line_count =
-        header->input_block_size / header->fa_entry_count / FA_ENTRY_SIZE;
+    input_line_count = header->input_block_size / header->input_line_size;
     input_decimation_count = input_line_count >> header->first_decimation_log2;
 
     page_size = (size_t) sysconf(_SC_PAGESIZE);
+    layouts = get_layouts();
     initialise_double_decimation();
     initialise_io_buffer();
     initialise_index();
-    initialise_mask();
 }

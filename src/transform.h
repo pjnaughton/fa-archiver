@@ -27,10 +27,10 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-
+ struct decimated_data;
 /* Processes a single input block by transposing and decimation.  If a major
  * block is filled then it is also written to disk. */
-void process_block(const void *read_block, uint64_t timestamp);
+void process_block(const uint8_t *read_block, uint64_t timestamp);
 
 
 /* Interlocked access. */
@@ -62,11 +62,16 @@ const struct data_index *_const read_index(unsigned int ix);
  * constant header fields. */
 const struct disk_header *_const get_header(void);
 
+size_t fa_data_offset(unsigned int sample, unsigned int id);
+size_t d_data_offset(unsigned int sample, unsigned int id);
+
+void transpose_batch(
+    const uint8_t *const line_batch[], uint8_t *output,
+    unsigned int batch_size, size_t column_offset);
 
 void initialise_transform(
-    struct disk_header *header, struct data_index *data_index,
-    struct decimated_data *dd_area, unsigned int events_fa_id);
-
+    struct disk_header *header_, struct data_index *data_index_,
+    struct decimated_data *dd_area_, unsigned int events_fa_id_);
 // !!!!!!
 // Not right.  Returns DD data area.
 const struct decimated_data *_const get_dd_area(void);

@@ -48,8 +48,8 @@
 #include "buffered_file.h"
 
 #include "buffer.h"
-#include "fa_sniffer.h"
-#include "mask.h"
+#include "layout.h"
+
 #include "disk.h"
 #include "transform.h"
 #include "locking.h"
@@ -66,7 +66,7 @@ static int disk_fd;
 
 
 static size_t page_size;
-static size_t output_bpm_count;
+static size_t output_field_count;
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 /* Disk header and in-ram data.                                              */
@@ -83,8 +83,7 @@ struct decimated_data **mlock_array;
  * regions directly into memory.  Returns the configured input block size and
  * number of FA ids per capture frame. */
 error__t initialise_disk_writer(
-    const char *file_name, uint32_t *input_block_size, uint32_t *fa_entry_count,
-    unsigned int events_fa_id)
+    const char *out_file, uint32_t *input_block_size, unsigned int events_fa_id)
 {
     uint64_t disk_size;
     page_size = (size_t) sysconf(_SC_PAGESIZE);
@@ -95,8 +94,8 @@ error__t initialise_disk_writer(
              * posix_fadvise() instead of O_DIRECT.  However I'm not persuaded,
              * the pattern of access in this application is specialised enough
              * that I think O_DIRECT is appropriate. */
-            disk_fd = open(file_name, O_RDWR | O_DIRECT | O_LARGEFILE),
-            "Unable to open archive file \"%s\"", file_name)  ?:
+            disk_fd = open(out_file, O_RDWR | O_DIRECT | O_LARGEFILE),
+            "Unable to open archive file \"%s\"", out_file)  ?:
         lock_archive(disk_fd)  ?:
         TEST_IO(
             header = mmap(NULL, DISK_HEADER_SIZE,
@@ -108,13 +107,13 @@ error__t initialise_disk_writer(
         return error;
 
     *input_block_size = header->input_block_size;
-    *fa_entry_count  = header->fa_entry_count;
-    output_bpm_count = count_mask_bits(
-                &header->archive_mask, header->fa_entry_count);
-
+    const char * cFormatted_packet = header->packet_string;
     return
-        TEST_IO(mlock_array =
-            calloc(output_bpm_count, sizeof(struct decimated_data *)))  ?:
+        initialise_layouts(&cFormatted_packet,
+            header->archive_mask, header->fa_field_count,
+            header->input_sample_count, header->major_sample_count,
+            1u << header->first_decimation_log2,
+            1u << header->second_decimation_log2)  ?:
         TEST_IO(data_index = mmap(NULL, (size_t) header->index_data_size,
             PROT_READ | PROT_WRITE, MAP_SHARED, disk_fd,
             (off_t) header->index_data_start))  ?:
@@ -229,7 +228,7 @@ void request_read(void)
 
 static pthread_mutex_t dd_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dd_signal = PTHREAD_COND_INITIALIZER;
-static volatile atomic_bool dd_running = true;
+static atomic_bool dd_running = true;
 static bool dd_mlocked = false;
 
 
@@ -316,7 +315,7 @@ static void do_ddlock_command(struct node *node)
     struct decimated_data **lock_addrs = node->addrs;
 
     // For now dont worry about overlap just unlock and relock all the array
-    for (unsigned int i = 0; i < output_bpm_count; i++)
+    for (unsigned int i = 0; i < output_field_count; i++)
         error_report(
             IF(dd_mlocked,
                 TEST_IO(munlock(mlock_array[i], DECIMATED_DATA_SIZE))
@@ -324,7 +323,7 @@ static void do_ddlock_command(struct node *node)
             TEST_IO(mlock(lock_addrs[i], DECIMATED_DATA_SIZE)));
 
     memmove(mlock_array,
-        lock_addrs, output_bpm_count * sizeof(struct decimated_data *));
+        lock_addrs, output_field_count * sizeof(struct decimated_data *));
     free(lock_addrs);
     dd_mlocked = true;
 }
@@ -334,8 +333,7 @@ static void do_ddprocess_command(struct node *node)
 {
     struct decimated_data *dd_area = dd_data + node->dd_offset;
 
-    error_report(TEST_OK_(memcpy(dd_area, &node->data, DECIMATED_DATA_SIZE),
-        "Failed to write double decimated data"));
+    memcpy(dd_area, &node->data, DECIMATED_DATA_SIZE);
 }
 
 
@@ -369,11 +367,11 @@ void schedule_dd_mlock(unsigned int offset, off64_t stride)
 {
     struct decimated_data **lock_addrs;
     error__t error = TEST_OK(lock_addrs =
-        calloc(output_bpm_count, sizeof(struct decimated_data *)));
+        calloc(output_field_count, sizeof(struct decimated_data *)));
     if (error_report(error))
         return;
 
-    for (unsigned int i = 0; i < output_bpm_count; i++)
+    for (unsigned int i = 0; i < output_field_count; i++)
         lock_addrs[i] = dd_data + offset + i * stride;
 
     struct node node = (struct node) {
@@ -444,7 +442,6 @@ static void stop_dd_thread(void)
 /* Data processing thread. */
 
 static struct reader_state *reader;
-static volatile bool transform_enabled = true;
 
 
 static void *transform_thread(void *context)
@@ -453,7 +450,7 @@ static void *transform_thread(void *context)
     {
         uint64_t timestamp;
         const void *block = get_read_block(reader, &timestamp);
-        process_block(transform_enabled ? block : NULL, timestamp);
+        process_block(writer_running ? block : NULL, timestamp);
         if (block)
             IGNORE(TEST_OK(release_read_block(reader)));
     }
@@ -463,12 +460,12 @@ static void *transform_thread(void *context)
 
 void enable_disk_writer(bool enabled)
 {
-    transform_enabled = enabled;
+    writer_running = enabled;
 }
 
 bool disk_writer_enabled(void)
 {
-    return transform_enabled;
+    return writer_running;
 }
 
 
@@ -479,9 +476,9 @@ static pthread_t transform_id;
 static pthread_t writer_id;
 static pthread_t dd_id;
 
-error__t start_disk_writer(struct buffer *fa_buffer)
+error__t start_disk_writer(struct buffer *input_buffer)
 {
-    reader = open_reader(fa_buffer, true);
+    reader = open_reader(input_buffer, true);
     return
         TEST_PTHREAD(pthread_create(&writer_id, NULL, writer_thread, NULL))  ?:
         TEST_PTHREAD(pthread_create(&dd_id, NULL, dd_thread, NULL))  ?:

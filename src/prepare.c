@@ -48,8 +48,8 @@
 #include "parse.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
-#include "mask.h"
+#include "layout.h"
+
 #include "disk.h"
 
 
@@ -57,7 +57,6 @@
 /* An experiment shows that a disk block transfer size of 512K is optimal in the
  * sense of being the largest single block transfer size. */
 #define K               1024
-#define FA_BLOCK_SIZE   (512 * K)    // Default block size for device IO
 
 
 /*****************************************************************************/
@@ -68,15 +67,18 @@ static const char *file_name;
 static bool file_size_given = false;
 static uint64_t file_size;
 static struct filter_mask archive_mask;
-static uint32_t input_block_size = 512 * K;
+static uint32_t input_sample_count = 256;
 static uint32_t major_sample_count = 65536;
 static uint32_t first_decimation = 64;
 static uint32_t second_decimation = 256;
 static double sample_frequency = 10072.4;
 static bool dry_run = false;
 static bool quiet_allocate = false;
-static uint32_t fa_entry_count = 256;
+static uint32_t fa_field_count = 0;
 static double timestamp_iir = 0.1;
+static char *formatted_packet = NULL;
+
+static const struct layouts* layouts = NULL;
 
 /* Options for read only operation. */
 static bool read_only = false;
@@ -92,7 +94,7 @@ static bool convert_timestamps = false;
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [<options>] <capture-mask> <file-name>\n"
+"Usage: %s [<options>] <layout-file-name> <capture-mask> <file-name>\n"
 "or:    %s -H [<H-options>] <file-name>\n"
 "\n"
 "Prepares or reinitalises a disk file <file-name> for use as an FA sniffer\n"
@@ -103,9 +105,8 @@ static void usage(const char *argv0)
 "The following options can be given:\n"
 "   -s:  Specify size of file.  The file will be resized to the given size\n"
 "        all disk blocks allocated.  Optional if the file already exists.\n"
-"   -N:  Specify number of FA entries in a single block, default is 256.\n"
-"   -I:  Specify input block size for reads from FA sniffer device.  The\n"
-"        default value is %"PRIu32" bytes.\n"
+"   -I:  Specify number of samples in an input block. The default value is\n"
+"        %"PRIu32" bytes.\n"
 "   -M:  Specify number of samples in a single capture to disk.  The default\n"
 "        value is %"PRIu32".\n"
 "   -d:  Specify first decimation factor.  The default value is %"PRIu32".\n"
@@ -130,7 +131,7 @@ static void usage(const char *argv0)
 "        archive but can produce inconsistent results over write boundary.\n"
 "   -t   Show timestamps in human readable form.\n"
         , argv0, argv0,
-        input_block_size, major_sample_count,
+        input_sample_count, major_sample_count,
         first_decimation, second_decimation,
         sample_frequency, timestamp_iir);
 }
@@ -164,6 +165,7 @@ static error__t parse_size64(const char *string, uint64_t *result)
     return error;
 }
 
+
 /* ************************************************************************* */
 
 static error__t process_opts(int *argc, char *const *argv[])
@@ -180,18 +182,14 @@ static error__t process_opts(int *argc, char *const *argv[])
                     parse_size64(optarg, &file_size), "file size");
                 file_size_given = true;
                 break;
-            case 'N':
-                error = ERROR_EXTEND(DO_PARSE(
-                    parse_uint32, optarg, &fa_entry_count), "FA entry count");
-                break;
             case 'I':
                 error = ERROR_EXTEND(
-                    parse_size32(optarg, &input_block_size),
-                    "input block size");
+                    parse_size32(optarg, &input_sample_count),
+                    "input sample count");
                 break;
             case 'M':
                 error = ERROR_EXTEND(DO_PARSE(
-                    parse_uint32, optarg, &fa_entry_count),
+                    parse_uint32, optarg, &major_sample_count),
                     "major sample count");
                 break;
             case 'd':
@@ -277,13 +275,24 @@ static error__t process_args(int argc, char *const argv[])
             TEST_OK_(argc == 1, "Wrong number of arguments")  ?:
             DO(file_name = argv[0]);
     else
+    {
+        const char *cFormatted_packet;
         return
             process_opts(&argc, &argv)  ?:
-            TEST_OK_(argc == 2, "Wrong number of arguments")  ?:
+            TEST_OK_(argc == 3, "Wrong number of arguments")  ?:
+            ERROR_EXTEND(
+                parse_raw_packet(argv[0], &formatted_packet, &fa_field_count),
+                "Packet config")  ?:
             ERROR_EXTEND(DO_PARSE(
-                parse_mask, argv[0], fa_entry_count, &archive_mask),
-                "capture mask") ?:
-            DO(file_name = argv[1]);
+                parse_mask, argv[1], fa_field_count, &archive_mask),
+                "Capture mask") ?:
+            DO(file_name = argv[2])  ?:
+            DO(cFormatted_packet = formatted_packet)  ?:
+            initialise_layouts(&cFormatted_packet, archive_mask,
+                fa_field_count, input_sample_count, major_sample_count,
+                first_decimation, second_decimation)  ?:
+            DO(layouts = get_layouts());
+    }
 }
 
 
@@ -313,10 +322,8 @@ static error__t prepare_new_header(struct disk_header *header)
 {
     return
         initialise_header(header,
-            &archive_mask, file_size,
-            input_block_size, major_sample_count,
-            first_decimation, second_decimation, sample_frequency,
-            timestamp_iir, fa_entry_count)  ?:
+            formatted_packet, layouts, file_size, first_decimation,
+            second_decimation, sample_frequency, timestamp_iir)  ?:
         DO(print_header(stdout, header));
 }
 
@@ -516,10 +523,12 @@ int main(int argc, char **argv)
 
     if (read_only)
        error = prepare_read_only();
-    else if (dry_run)
-       error = prepare_dry_run();
     else
-       error = prepare_create();
-
+    {
+        if (dry_run)
+            error = prepare_dry_run();
+        else
+            error = prepare_create();
+    }
     return error_report(error) ? 2 : 0;
 }

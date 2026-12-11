@@ -19,9 +19,9 @@
 #include "locking.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
+#include "layout.h"
 #include "archiver.h"
-#include "mask.h"
+
 #include "buffer.h"
 #include "reader.h"
 #include "disk.h"
@@ -35,9 +35,9 @@
 #include "socket_server.h"
 
 /* String used to report protocol version in response to CV command. */
-#define PROTOCOL_VERSION    "1.1"
+#define PROTOCOL_VERSION    "2"
 
-#define MAX_LINE_SIZE 256
+#define MAX_LINE_SIZE 2048
 
 /* Block buffer for full resolution FA data. */
 static struct buffer *fa_block_buffer;
@@ -178,13 +178,13 @@ static bool write_mask(struct buffered_file *file)
 {
     const struct disk_header *header = get_header();
     char string[RAW_MASK_BYTES + 1];
-    format_raw_mask(&header->archive_mask, header->fa_entry_count, string);
+    format_raw_mask(&header->archive_mask, header->fa_field_count, string);
     return bf_write_formatted_string(file, "%s\n", string);
 }
 
 static error__t write_status(struct buffered_file *file)
 {
-    struct fa_status status;
+    struct io_status status;
     return
         TEST_OK_(
             get_sniffer_status(&status), "Failed to get sniffer status") ?:
@@ -227,18 +227,28 @@ static error__t report_clients(struct buffered_file *file, const char *buff)
 }
 
 /* Logs error message and reports error to client. */
-static error__t report_error(
-    struct buffered_file *file, const char *client_name, const char *error_message)
+static void report_error(
+    int sock, const char *client_name, const char *error_message)
 {
     log_error("Client %s error sent: %s", client_name, error_message);
-    return TEST_OK(bf_write_formatted_string(file, "%s\n", error_message));
+    // Report the error directly through the socket as the buffered_file may
+    // refuse to send due to the error
+    char error_buff[MAX_LINE_SIZE];
+    snprintf(error_buff, MAX_LINE_SIZE, "ERROR: %s", error_message);
+    error_report(TEST_OK_(
+        strlen(error_buff) == (size_t)
+            write(sock, error_buff, strlen(error_buff)),
+        "Failed to report error to the client"));
 }
 
 /* Called if command not recognised. */
 static error__t process_error(
     struct buffered_file *file, char *client_name, const char *buf)
 {
-    return report_error(file, client_name, "Invalid command");
+    int sock = 0;
+    return
+        get_client_socket(client_name, &sock)  ?:
+        DO(report_error(sock, client_name, "Invalid command"));
 }
 
 
@@ -316,7 +326,8 @@ static error__t process_debug_command(
                 error = FAIL_("Unknown command");
                 break;
         }
-        error = ERROR_EXTEND(error, "Failed to execute command '%c'", *buf);
+        if (error_discard(error))
+            error = FAIL_("Failed to execute command '%c'", *buf);
     }
     return error;
 }
@@ -334,7 +345,10 @@ static error__t process_debug_command(
  *  M   Returns configured capture mask
  *  C   Returns live decimation factor if available
  *  K   Returns FA sample count
- *  S   Returns detailed sniffer status.  The numbers returned are:
+ *  P   Returns the sizes for every field
+ *  s   Returns the input sample count
+ *  S   Returns the majot sample count
+ *  O   Returns detailed sniffer status.  The numbers returned are:
  *          hardware link status        1 => ok, 2, 3 => link fault
  *          link partner                or 1023 if no connection
  *          last interrupt code         1 => running normally
@@ -395,7 +409,24 @@ static error__t process_command(
                     bf_write_formatted_string(file,
                         "%u\n", get_decimation_factor()));
                 break;
+            case 's':
+                error = TEST_OK(
+                    bf_write_formatted_string(file, "%u\n",
+                        header->input_sample_count));
+                break;
             case 'S':
+                error = TEST_OK(
+                    bf_write_formatted_string(file, "%u\n",
+                        header->major_sample_count));
+                break;
+            case 'P':
+                // We send the packet as raw data as this is potentially much
+                // larger than the bf's buffer.
+                error = TEST_OK(bf_write_block(
+                    file, header->packet_string, strlen(header->packet_string))
+                );
+                break;
+            case 'O':
                 error = write_status(file);
                 break;
             case 'I':
@@ -404,7 +435,7 @@ static error__t process_command(
             case 'K':
                 error = TEST_OK(
                     bf_write_formatted_string(
-                        file, "%u\n", header->fa_entry_count));
+                        file, "%u\n", header->fa_field_count));
                 break;
             case 'E':
                 error = TEST_OK(
@@ -423,7 +454,8 @@ static error__t process_command(
                 error = FAIL_("Unknown command");
                 break;
         }
-        error = ERROR_EXTEND(error, "Failed to execute command '%c'", *buf);
+        if (error_discard(error))
+            error = FAIL_("Failed to execute command '%c'", *buf);
     }
     return error;
 }
@@ -465,7 +497,7 @@ static void dispatch_command(
     error__t error = command(client->file, client->name, buf);
 
     if (error)
-        report_error(client->file, client->name, error_format(error));
+        report_error(client->sock, client->name, error_format(error));
 }
 
 
@@ -515,7 +547,7 @@ static void *process_connection(void *context)
 
     if (error)
         /* Any errors seen at this stage are reported back to the client. */
-        report_error(client->file, client->name, error_format(error));
+        report_error(client->sock, client->name, error_format(error));
     else
         /* Past this point only dispatch_command() can communicate with the
          * client, any further errors it needs to handle. */

@@ -17,10 +17,14 @@
 #include "common.h"
 #include "error.h"
 #include "parse.h"
+#include "buffered_file.h"
 
-#include "fa_sniffer.h"
+#include "layout.h"
+#include "buffer.h"
+#include "sniffer.h"
 #include "network.h"
 
+#define NUM_VALUES 512
 
 #define NS_S    1000000000      // 1e9 ns per second
 #define NS_US   1000            // 1e3 ns per microsecond
@@ -29,8 +33,9 @@
 // Opts
 static const char *ip_address = NULL;
 static unsigned int port = 2048;
-unsigned int message_count = 0;
-double freq_rate = 10; // KHz
+static unsigned int message_count = 0;
+static double freq_rate = 10; // KHz
+static unsigned int packet_size = 5120;
 
 #define KHZ_TO_NSEC(x) (long)((double) 1 / ((x)*1000) * NS_S)
 
@@ -69,26 +74,16 @@ static error__t wait_for_deadline(const struct timespec *deadline)
 }
 
 
-static void prepare_payload(struct network_packet *payload, unsigned int step)
+static void prepare_payload(uint64_t *payload, unsigned int step)
 {
     uint64_t base_value = 0x0101010101010101;
-    for (unsigned int i = 0; i < NUM_WORDS * NUM_PACKETS; i++)
-    {
-        struct fa_entry *packet_data = payload->payload + i;
-        unsigned int payload_number = (i / NUM_WORDS) + 1;
-        unsigned int word_number = (i % NUM_WORDS);
-        uint64_t entry =
-                ((base_value * payload_number) + (base_value * word_number));
-        *packet_data = (struct fa_entry) {
-            .x = (int32_t) entry >> 32,
-            .y = (int32_t) entry
-        };
-    };
+    for (unsigned int i = 0; i < NUM_VALUES; i++)
+        payload[i] = base_value * i;
 }
 
 
 static error__t send_payload(
-     int sock, const struct network_packet *payload,
+    int sock, uint64_t *payload, size_t size,
     const struct timespec *deadline)
 {
     struct sockaddr_in skaddr = {
@@ -98,7 +93,7 @@ static error__t send_payload(
     };
     return
         wait_for_deadline(deadline)  ?:
-        TEST_IO(sendto(sock, payload, sizeof(*payload), 0,
+        TEST_IO(sendto(sock, payload, size, 0,
             (struct sockaddr_in *) &skaddr, sizeof(skaddr)));
 }
 
@@ -110,10 +105,10 @@ static error__t send_sequence(int sock)
     for (unsigned int i = 0;
          !error && (message_count == 0 || i < message_count); i ++)
     {
-        struct network_packet payload;
-        prepare_payload(&payload, i);
+        uint64_t payload[packet_size];
+        prepare_payload(payload, i);
         advance_deadline(&deadline);
-        error = send_payload(sock, &payload, &deadline);
+        error = send_payload(sock, payload, sizeof(payload), &deadline);
     }
     return error;
 }
@@ -131,7 +126,7 @@ static error__t send_message(void)
 static void usage(const char *argv0)
 {
     printf(
-"Usage: %s [options]\n"
+"Usage: %s [options] <packet size>\n"
 "Sends UDP packets to the fa-archiver\n"
 "Options:\n"
 "    -h: Show this message\n"
@@ -170,13 +165,13 @@ static error__t process_args(int argc, char *argv[])
 {
     return
         DO(process_options(&argc, &argv))  ?:
-        TEST_OK_(argc == 0, "Incorrect number of arguments");
+        TEST_OK_(argc == 1, "Incorrect number of arguments")  ?:
+        DO_PARSE(parse_uint, argv[0], &packet_size);
 }
 
 
 int main(int argc, char *argv[])
 {
-    COMPILE_ASSERT(NETWORK_PACKET_SIZE == 5126);
     error__t error = process_args(argc, argv);
     if (ip_address == NULL)
         ip_address = "127.0.0.1";

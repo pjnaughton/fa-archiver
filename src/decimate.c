@@ -39,8 +39,9 @@
 #include "common.h"
 #include "error.h"
 #include "buffer.h"
-#include "fa_sniffer.h"
 #include "parse.h"
+
+#include "fa_sniffer.h"
 #include "config_file.h"
 
 #include "decimate.h"
@@ -54,7 +55,7 @@ struct fa_row_int64 { struct fa_entry_int64 row[0]; };
 
 /* Incoming buffer of FA blocks and associated reader. */
 static struct reader_state *reader;
-static size_t fa_block_size;
+static size_t input_block_size;
 static unsigned int fa_entry_count;
 static size_t sizeof_row_int64;
 
@@ -339,7 +340,7 @@ static void advance_write_block(bool gap, uint64_t timestamp)
 static void decimate_block(const struct fa_row *block_in, uint64_t timestamp)
 {
     unsigned int sample_count_in = (unsigned int) (
-        fa_block_size / fa_entry_count / FA_ENTRY_SIZE);
+        input_block_size / fa_entry_count / FA_ENTRY_SIZE);
     for (unsigned int in = 0; in < sample_count_in; in ++)
     {
         const struct fa_entry *t0 = &block_in->row[0];
@@ -397,11 +398,10 @@ unsigned int get_decimation_factor(void)
 
 
 error__t initialise_decimation(
-    const char *config_file, struct buffer *fa_buffer, struct buffer **buffer,
-    unsigned int _fa_entry_count, unsigned int _events_fa_id)
+    const char *config_file, struct buffer *fa_buffer,
+    struct buffer **buffer, unsigned int _events_fa_id)
 {
-    fa_block_size = buffer_block_size(fa_buffer);
-    fa_entry_count = _fa_entry_count;
+    input_block_size = buffer_block_size(fa_buffer);
     events_fa_id = _events_fa_id;
     sizeof_row_int64  = sizeof(struct fa_entry_int64) * fa_entry_count;
 

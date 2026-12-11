@@ -1,3 +1,3 @@
 error__t initialise_ethernet(
-    unsigned int fa_entry_count, const char *interface,
+    const char *interface, size_t input_line_size_,
     const struct sniffer_context **context);

@@ -42,10 +42,12 @@
 
 #include "common.h"
 #include "error.h"
+#include "buffered_file.h"
 
-#include "fa_sniffer.h"
-#include "sniffer.h"
+#include "layout.h"
 #include "buffer.h"
+#include "sniffer.h"
+#include "transform.h"
 
 #include "network.h"
 
@@ -54,6 +56,7 @@
  * capture.  At up to 5128 bytes per message, a buffer count of 256 reserves
  * about 1MB of buffer which is fine. */
 #define MESSAGE_COUNT    256
+#define MAX_MESSAGE_SIZE    5128
 
 /* Timeout while waiting for gigabit ethernet. */
 #define TIMEOUT_SECS    0
@@ -63,69 +66,51 @@
 
 static uint16_t network_port;
 static int network_socket;
-static size_t fa_frame_size;
+static size_t input_line_size;
 
-static struct network_packet
-    payload_buffer[MESSAGE_COUNT][PACKETS_PER_DATAGRAM];
+static uint8_t
+    payload_buffer[MESSAGE_COUNT][MAX_MESSAGE_SIZE];
 static struct mmsghdr mmsghdr[MESSAGE_COUNT];
 static struct iovec iovec[MESSAGE_COUNT];
 
 static bool interrupted;
 
-/* In preparation for using recvmmsg we need to prepare a mmsghdr array together
- * with the associated buffers. */
 static void prepare_network_buffers(void)
 {
     for (int i = 0; i < MESSAGE_COUNT; i ++)
     {
+        iovec[i] = (struct iovec) {
+            .iov_base = payload_buffer[i],
+            .iov_len = MAX_MESSAGE_SIZE,
+        };
         mmsghdr[i] = (struct mmsghdr) {
             .msg_hdr = (struct msghdr) {
                 .msg_iov = &iovec[i],
                 .msg_iovlen = 1,
             },
         };
-        iovec[i] = (struct iovec) {
-            .iov_base = &payload_buffer[i],
-            .iov_len = sizeof(payload_buffer[i]),
-        };
-    }
-}
-
-void decode_packet(
-    const struct network_packet *packet, struct fa_row *row, size_t frame_size)
-{
-    /* As the data can be quite sparse, zero initialise the row. */
-    memset(row, 0, frame_size);
-    // What if fa_frame_size is greater than payload_size?
-    memcpy(row, packet->payload, frame_size);
-    // for (int i = 0; i < NUM_VALUES; i++)
-    //     log_message("0x%016lx", packet->payload[i]);
-}
-
-
-static void decode_message(
-    const struct network_packet* buffer, size_t num_frames,
-    struct fa_row *row)
-{
-    /* Decode the data */
-    for (unsigned int i = 0; i < num_frames; i++)
-    {
-        const struct network_packet *packet = &buffer[i];
-        decode_packet(packet, row+i, fa_frame_size);
     }
 }
 
 
-static void decode_messages(
-    struct mmsghdr message[], int num_msg, struct fa_row block[])
+static unsigned int decode_messages(
+    struct mmsghdr message[], int num_msg, uint8_t *block,
+    unsigned int num_cols, unsigned int column_offset)
 {
+    const uint8_t *batch[MESSAGE_COUNT];
+    unsigned int valid = 0;
+
     for (int i = 0; i < num_msg; i ++)
     {
-        const size_t msg_len = message[i].msg_len;
-        const size_t nr_frames = msg_len / fa_frame_size;
-        decode_message(payload_buffer[i], nr_frames, block);
-        block = (void *) block + (fa_frame_size * nr_frames);
+        if (!error_report(TEST_OK_(message[i].msg_len == input_line_size + 1032,
+            "Malformed Packet. Received %u, Expected %zu",
+            message[i].msg_len, input_line_size))
+        )
+            batch[valid++] = payload_buffer[i];
     }
+    if (valid > 0)
+        transpose_batch(batch, block, valid, column_offset);
+    return valid;
 }
 
 
@@ -151,28 +136,30 @@ static error__t open_socket(void)
 
 
 static error__t read_network_block(
-    struct fa_row block[], size_t block_size, uint64_t *timestamp)
+    uint8_t *block, size_t block_size, uint64_t *timestamp)
 {
+    const unsigned int num_lines =
+        (unsigned int) (block_size / input_line_size);
+    unsigned int lines_done = 0;
     error__t error = ERROR_OK;
-    unsigned int frames = (unsigned int) (block_size / fa_frame_size);
-    while (!interrupted && !error  &&  frames > 0)
+
+    while (!interrupted  &&  !error  &&  lines_done < num_lines)
     {
-        unsigned int to_read = frames <= MESSAGE_COUNT ? frames : MESSAGE_COUNT;
+        unsigned int remaining = num_lines - lines_done;
+        unsigned int to_read =
+            remaining <= MESSAGE_COUNT ? remaining : MESSAGE_COUNT;
         struct timespec timeout = {
             .tv_sec = TIMEOUT_SECS,
             .tv_nsec = TIMEOUT_NSECS,
         };
-        int frames_rx = 0;
-        error = TEST_IO(frames_rx =
+        int lines_rx = 0;
+        error = TEST_IO(lines_rx =
             recvmmsg(network_socket, mmsghdr, to_read, 0, &timeout));
         *timestamp = get_timestamp();
 
         if (!error)
-        {
-            decode_messages(mmsghdr, frames_rx, block);
-            frames -= (unsigned int) frames_rx;
-            block = (void *) block + (size_t) frames_rx * fa_frame_size;
-        }
+            lines_done += decode_messages(
+                mmsghdr, lines_rx, block, num_lines, lines_done);
     }
     return error;
 }
@@ -186,7 +173,7 @@ static error__t reset_network(void)
 }
 
 
-static error__t read_network_status(struct fa_status *status)
+static error__t read_network_status(struct io_status *status)
 {
     errno = 0;
     return FAIL_("Read status not suppported for network connections");
@@ -210,18 +197,15 @@ static const struct sniffer_context network_sniffer = {
 
 
 error__t initialise_network(
-    unsigned int fa_entry_count, int port,
-    const struct sniffer_context **context)
+    int port, size_t input_line_size_, const struct sniffer_context **context)
 {
-    fa_frame_size = fa_entry_count * FA_ENTRY_SIZE;
+    input_line_size = input_line_size_;
     network_port = (uint16_t) port;
     interrupted = false;
 
     log_message("Data capturing from port %d", network_port);
     return
-        TEST_OK_(fa_entry_count >= PACKETS_PER_DATAGRAM,
-            "FA capture count too small")  ?:
-        DO(prepare_network_buffers()),
+        DO(prepare_network_buffers())  ?:
         open_socket()  ?:
         DO(*context = &network_sniffer);
 }

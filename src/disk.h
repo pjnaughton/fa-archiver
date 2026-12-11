@@ -27,14 +27,9 @@
  *      michael.abbott@diamond.ac.uk
  */
 
-struct decimated_data {
-    struct fa_entry mean, min, max, std;
-};
 
-#define DECIMATED_DATA_SIZE sizeof(struct decimated_data)
-
-/* A single page is allocated to the disk header. */
-#define DISK_HEADER_SIZE    4096
+/* A disk header must be page_alligned. */
+#define DISK_HEADER_SIZE   (size_t)(4 * 4096)
 
 
 /* Description of file store layout.
@@ -100,11 +95,14 @@ struct disk_header {
 
     /* Description of data capture parameters. */
     struct filter_mask archive_mask; // List of BPM ids archived in this file
-    uint32_t archive_mask_count;     // Number of BPMs captured in this file
+    uint32_t archive_field_count;     // Number of BPMs captured in this file
+    uint32_t fa_field_count;    // Number of FA fields in a single frame
     uint32_t first_decimation_log2;  // Decimation factors, stored as shifts
     uint32_t second_decimation_log2;
     uint32_t input_block_size;  // Controls read size from sniffer device
-    uint32_t fa_entry_count;    // Number of FA samples in a single frame
+    uint32_t input_line_size;   // Size of raw input line
+    uint32_t input_sample_count; // Numer of samples in an input block
+    uint32_t archive_row_size; // Size of an input line once masked
 
     /* Description of high level data structure.  The data offsets are a
      * multiple of page size and the data sizes are rounded up to a multiple
@@ -131,6 +129,8 @@ struct disk_header {
 
     uint32_t current_major_block;   // This block is being written
     uint32_t last_duration;     // Time for last major block in microseconds
+
+    char packet_string[];
 };
 
 
@@ -148,26 +148,7 @@ struct data_index {
 
 
 #define DISK_SIGNATURE      "FASNIFF"
-#define DISK_VERSION        5
-
-
-/* Two helper routines for converting sample number (within a major block) and
- * bpm id (as an index into the archive mask) into offsets into a major block
- * for both FA and D data. */
-static inline size_t _pure fa_data_offset(
-    struct disk_header *header, unsigned int sample, unsigned int id)
-{
-    return FA_ENTRY_SIZE * (id * header->major_sample_count + sample);
-}
-static inline size_t _pure d_data_offset(
-    struct disk_header *header, unsigned int sample, unsigned int id)
-{
-    return
-        FA_ENTRY_SIZE *
-            header->major_sample_count * header->archive_mask_count +
-        sizeof(struct decimated_data) * (id * header->d_sample_count + sample);
-}
-
+#define DISK_VERSION        6
 
 /* Prepare a fresh disk header with the specified parameters:
  *
@@ -191,20 +172,20 @@ static inline size_t _pure d_data_offset(
  * These parameters determine the layout and operation of the archiver. */
 error__t initialise_header(
     struct disk_header *header,
-    struct filter_mask *archive_mask,
-    uint64_t disk_size,
-    uint32_t input_block_size,
-    uint32_t major_sample_count,
+    const char *packet_format,
+    const struct layouts *layouts,
+    uint64_t file_size,
     uint32_t first_decimation,
     uint32_t second_decimation,
     double sample_frequency,
-    double timestamp_iir,
-    uint32_t fa_entry_count);
+    double timestamp_iir );
+
 /* Reads the file size of the given file. */
 error__t get_filesize(int disk_fd, uint64_t *file_size);
 /* Checks the given header for consistency. */
 error__t validate_header(struct disk_header *header, uint64_t file_size);
 /* Outputs header information in user friendly format. */
-void print_header(FILE *out, struct disk_header *header);
+void print_header(
+    FILE *out, struct disk_header *header);
 /* Locks archive for exclusive access. */
 error__t lock_archive(int disk_fd);

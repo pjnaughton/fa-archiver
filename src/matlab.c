@@ -42,8 +42,7 @@
 #include "error.h"
 #include "buffered_file.h"
 
-#include "fa_sniffer.h"
-#include "mask.h"
+#include "layout.h"
 
 #include "matlab.h"
 
