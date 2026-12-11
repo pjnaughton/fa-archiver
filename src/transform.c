@@ -113,10 +113,10 @@ static inline uint8_t *fa_block(struct masked_id id)
         masked_offset(&layouts->major_layout, id, fa_offset);
 }
 
-static inline struct decimated_data *d_block(struct masked_id masked_id)
+static inline struct decimated_data *d_block(struct masked_id id)
 {
     return buffers[current_buffer] +
-        masked_offset(&layouts->d_layout, masked_id, d_offset);
+        masked_offset(&layouts->d_layout, id, d_offset);
 }
 
 
@@ -294,6 +294,26 @@ struct fa_accum {
     uint128_t sum_sq;
 };
 
+
+static int32_t field_to_int32(const uint8_t *input, size_t size)
+{
+    int32_t x;
+    ASSERT_OK(size <= sizeof(x));
+    // Memcpy with small compile time known size is optimised to a single mov
+    // Does not call libc
+    switch (size)
+    {
+        case 1: memcpy(&x, input, 1); break;
+        case 2: memcpy(&x, input, 2); break;
+        case 3: memcpy(&x, input, 3); break;
+        case 4: memcpy(&x, input, 4); break;
+    }
+    int size_diff = (int) (sizeof(x) - size);
+    x <<= size_diff; x >>= size_diff;
+    return x;
+}
+
+
 static void initialise_accum(struct fa_accum *acc)
 {
     memset(acc, 0, sizeof(struct fa_accum));
@@ -304,13 +324,7 @@ static void initialise_accum(struct fa_accum *acc)
 static void accum_field(
     struct fa_accum *acc, const uint8_t *input, size_t size)
 {
-    int32_t x;
-
-    ASSERT_OK(size <= sizeof(x));
-    memcpy(&x, input, size);
-    int size_diff = (int) (sizeof(x) - size);
-    x <<= size_diff; x >>= size_diff;
-
+    int32_t x = field_to_int32(input, size);
     if (x < acc->min)   acc->min = x;
     if (acc->max < x)   acc->max = x;
     acc->sum += x;
@@ -349,12 +363,7 @@ static void decimate_events(
     struct fa_accum *double_accum, unsigned int N_log2, size_t field_size)
 {
     memset(output, 0, sizeof(*output));
-    int32_t x;
-
-    ASSERT_OK(field_size <= sizeof(int32_t));
-    memcpy(&x, input, field_size);
-    int size_diff = (int) (sizeof(int32_t) - field_size);
-    x <<= size_diff; x >>= size_diff;
+    int32_t x = field_to_int32(input, field_size);
 
     for (unsigned int i = 0; i < 1U << N_log2; i ++)
         output->mean |= x;
