@@ -179,7 +179,7 @@ static error__t read_response(FILE *stream, char *buf, size_t buflen)
         TEST_OK_(rx < buflen, "Read buffer exhausted")  ?:
         TEST_OK(!ferror(stream))  ?:
         TEST_OK_(rx > 0, "No response from server")  ?:
-        TEST_OK_(strncmp(buf, "ERROR", strlen("ERROR")) == 0, "%s", buf);
+        TEST_OK_(!(strncmp(buf, "ERROR", strlen("ERROR")) == 0), "%s", buf);
 }
 
 
